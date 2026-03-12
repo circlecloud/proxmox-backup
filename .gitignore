@@ -30,3 +30,5 @@ __pycache__/
 build/
 local.mak
 target/
+.narrafork/
+.worktrees/
