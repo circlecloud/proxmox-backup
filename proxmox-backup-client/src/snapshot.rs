@@ -5,6 +5,7 @@ use serde_json::{json, Value};
 
 use proxmox_router::cli::*;
 use proxmox_schema::api;
+#[cfg(unix)]
 use proxmox_sys::fs::file_get_contents;
 
 use pbs_api_types::{BackupGroup, BackupNamespace, CryptMode, SnapshotListItem};
@@ -253,7 +254,10 @@ async fn upload_log(param: Value) -> Result<Value, Error> {
         }
     };
 
+    #[cfg(unix)]
     let data = file_get_contents(logfile)?;
+    #[cfg(not(unix))]
+    let data = std::fs::read(logfile)?;
 
     // fixme: howto sign log?
     let blob = match crypto.mode {
@@ -271,7 +275,7 @@ async fn upload_log(param: Value) -> Result<Value, Error> {
     );
 
     let args = snapshot_args(&backup_ns, &snapshot)?;
-    let body = hyper::Body::from(raw_data);
+    let body = proxmox_http::Body::from(raw_data);
 
     client
         .upload("application/octet-stream", body, &path, Some(args))

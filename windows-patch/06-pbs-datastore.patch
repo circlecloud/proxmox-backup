@@ -1,0 +1,530 @@
+diff --git a/pbs-datastore/Cargo.toml b/pbs-datastore/Cargo.toml
+index b793dc5b..11152466 100644
+--- a/pbs-datastore/Cargo.toml
++++ b/pbs-datastore/Cargo.toml
+@@ -13,9 +13,7 @@ endian_trait.workspace = true
+ futures.workspace = true
+ hex = { workspace = true, features = [ "serde" ] }
+ lazy_static.workspace = true
+-libc.workspace = true
+ log.workspace = true
+-nix.workspace = true
+ openssl.workspace = true
+ serde.workspace = true
+ serde_json.workspace = true
+@@ -34,10 +32,14 @@ proxmox-schema = { workspace = true, features = [ "api-macro" ] }
+ proxmox-serde = { workspace = true, features = [ "serde_json" ] }
+ proxmox-time.workspace = true
+ proxmox-uuid.workspace = true
+-proxmox-sys.workspace = true
+ 
+ pbs-api-types.workspace = true
+ pbs-buildcfg.workspace = true
+-pbs-config.workspace = true
+ pbs-key-config.workspace = true
+ pbs-tools.workspace = true
++
++[target.'cfg(unix)'.dependencies]
++libc.workspace = true
++nix.workspace = true
++proxmox-sys.workspace = true
++pbs-config.workspace = true
+diff --git a/pbs-datastore/src/catalog.rs b/pbs-datastore/src/catalog.rs
+index eb531837..82abc04f 100644
+--- a/pbs-datastore/src/catalog.rs
++++ b/pbs-datastore/src/catalog.rs
+@@ -1,6 +1,7 @@
+ use std::ffi::{CStr, CString, OsStr};
+ use std::fmt;
+ use std::io::{Read, Seek, SeekFrom, Write};
++#[cfg(unix)]
+ use std::os::unix::ffi::OsStrExt;
+ 
+ use anyhow::{bail, format_err, Error};
+@@ -630,7 +631,10 @@ impl<R: Read + Seek> CatalogReader<R> {
+ 
+         DirInfo::parse(&data, |etype, name, offset, size, mtime| {
+             let mut path = std::path::PathBuf::from(prefix);
++            #[cfg(unix)]
+             let name: &OsStr = OsStrExt::from_bytes(name);
++            #[cfg(not(unix))]
++            let name: &OsStr = OsStr::new(std::str::from_utf8(name).unwrap_or("<invalid utf8>"));
+             path.push(name);
+ 
+             match etype {
+diff --git a/pbs-datastore/src/crypt_writer.rs b/pbs-datastore/src/crypt_writer.rs
+index f7f4b65b..9b23aa77 100644
+--- a/pbs-datastore/src/crypt_writer.rs
++++ b/pbs-datastore/src/crypt_writer.rs
+@@ -16,7 +16,7 @@ pub struct CryptWriter<W> {
+ impl<W: Write> CryptWriter<W> {
+     pub fn new(writer: W, config: Arc<CryptConfig>) -> Result<Self, Error> {
+         let mut iv = [0u8; 16];
+-        proxmox_sys::linux::fill_with_random_data(&mut iv)?;
++        openssl::rand::rand_bytes(&mut iv)?;
+         let block_size = config.cipher().block_size();
+ 
+         let crypter = config.data_crypter(&iv, openssl::symm::Mode::Encrypt)?;
+diff --git a/pbs-datastore/src/data_blob.rs b/pbs-datastore/src/data_blob.rs
+index 4119c4a4..9d8ce1a8 100644
+--- a/pbs-datastore/src/data_blob.rs
++++ b/pbs-datastore/src/data_blob.rs
+@@ -56,13 +56,13 @@ impl DataBlob {
+ 
+     /// accessor to crc32 checksum
+     pub fn crc(&self) -> u32 {
+-        let crc_o = proxmox_lang::offsetof!(DataBlobHeader, crc);
++        let crc_o = std::mem::offset_of!(DataBlobHeader, crc);
+         u32::from_le_bytes(self.raw_data[crc_o..crc_o + 4].try_into().unwrap())
+     }
+ 
+     // set the CRC checksum field
+     pub fn set_crc(&mut self, crc: u32) {
+-        let crc_o = proxmox_lang::offsetof!(DataBlobHeader, crc);
++        let crc_o = std::mem::offset_of!(DataBlobHeader, crc);
+         self.raw_data[crc_o..crc_o + 4].copy_from_slice(&crc.to_le_bytes());
+     }
+ 
+@@ -367,7 +367,7 @@ impl DataBlob {
+         mut output: W,
+     ) -> Result<([u8; 16], [u8; 16]), Error> {
+         let mut iv = [0u8; 16];
+-        proxmox_sys::linux::fill_with_random_data(&mut iv)?;
++        openssl::rand::rand_bytes(&mut iv)?;
+ 
+         let mut tag = [0u8; 16];
+ 
+diff --git a/pbs-datastore/src/dynamic_index.rs b/pbs-datastore/src/dynamic_index.rs
+index b8047b5b..d3cf8d9d 100644
+--- a/pbs-datastore/src/dynamic_index.rs
++++ b/pbs-datastore/src/dynamic_index.rs
+@@ -1,8 +1,13 @@
+ use std::fs::File;
+-use std::io::{BufWriter, Seek, SeekFrom, Write};
++use std::io::{Seek, SeekFrom};
++#[cfg(unix)]
++use std::io::{BufWriter, Write};
+ use std::ops::Range;
++#[cfg(unix)]
+ use std::os::unix::io::AsRawFd;
+-use std::path::{Path, PathBuf};
++use std::path::Path;
++#[cfg(unix)]
++use std::path::PathBuf;
+ use std::pin::Pin;
+ use std::sync::{Arc, Mutex};
+ use std::task::Context;
+@@ -10,19 +15,26 @@ use std::task::Context;
+ use anyhow::{bail, format_err, Error};
+ 
+ use proxmox_io::ReadExt;
++#[cfg(unix)]
+ use proxmox_sys::mmap::Mmap;
++#[cfg(unix)]
+ use proxmox_sys::process_locker::ProcessLockSharedGuard;
++#[cfg(unix)]
+ use proxmox_uuid::Uuid;
+ use pxar::accessor::{MaybeReady, ReadAt, ReadAtOperation};
+ 
+ use pbs_tools::lru_cache::LruCache;
+ 
++#[cfg(unix)]
+ use crate::chunk_stat::ChunkStat;
++#[cfg(unix)]
+ use crate::chunk_store::ChunkStore;
++#[cfg(unix)]
+ use crate::data_blob::{DataBlob, DataChunkBuilder};
+ use crate::file_formats;
+ use crate::index::{ChunkReadInfo, IndexFile};
+ use crate::read_chunk::ReadChunk;
++#[cfg(unix)]
+ use crate::Chunker;
+ 
+ /// Header format definition for dynamic index files (`.dixd`)
+@@ -82,7 +94,10 @@ impl DynamicEntry {
+ pub struct DynamicIndexReader {
+     _file: File,
+     pub size: usize,
++    #[cfg(unix)]
+     index: Mmap<DynamicEntry>,
++    #[cfg(not(unix))]
++    index: Vec<DynamicEntry>,
+     pub uuid: [u8; 16],
+     pub ctime: i64,
+     pub index_csum: [u8; 32],
+@@ -100,6 +115,7 @@ impl DynamicIndexReader {
+         &self.index
+     }
+ 
++    #[cfg(unix)]
+     pub fn new(mut file: std::fs::File) -> Result<Self, Error> {
+         // FIXME: This is NOT OUR job! Check the callers of this method and remove this!
+         file.seek(SeekFrom::Start(0))?;
+@@ -152,6 +168,54 @@ impl DynamicIndexReader {
+         })
+     }
+ 
++    #[cfg(not(unix))]
++    pub fn new(mut file: std::fs::File) -> Result<Self, Error> {
++        use std::io::Read;
++
++        file.seek(SeekFrom::Start(0))?;
++
++        let header_size = std::mem::size_of::<DynamicIndexHeader>();
++
++        let size = file.metadata()?.len() as usize;
++
++        if size < header_size {
++            bail!("index too small ({})", size);
++        }
++
++        let header: Box<DynamicIndexHeader> = unsafe { file.read_host_value_boxed()? };
++
++        if header.magic != file_formats::DYNAMIC_SIZED_CHUNK_INDEX_1_0 {
++            bail!("got unknown magic number");
++        }
++
++        let ctime = proxmox_time::epoch_i64();
++
++        let index_size = size - header_size;
++        let index_count = index_size / 40;
++        if index_count * 40 != index_size {
++            bail!("got unexpected file size");
++        }
++
++        let mut index_bytes = vec![0u8; index_size];
++        file.read_exact(&mut index_bytes)?;
++
++        // Safety: DynamicEntry is repr(C) with no padding, 40 bytes each
++        let index: Vec<DynamicEntry> = {
++            let ptr = index_bytes.as_ptr() as *const DynamicEntry;
++            let entries = unsafe { std::slice::from_raw_parts(ptr, index_count) };
++            entries.to_vec()
++        };
++
++        Ok(Self {
++            _file: file,
++            size,
++            index,
++            ctime,
++            uuid: header.uuid,
++            index_csum: header.index_csum,
++        })
++    }
++
+     #[inline]
+     #[allow(clippy::cast_ptr_alignment)]
+     pub fn chunk_end(&self, pos: usize) -> u64 {
+@@ -275,6 +339,7 @@ impl IndexFile for DynamicIndexReader {
+ }
+ 
+ /// Create dynamic index files (`.dixd`)
++#[cfg(unix)]
+ pub struct DynamicIndexWriter {
+     store: Arc<ChunkStore>,
+     _lock: ProcessLockSharedGuard,
+@@ -287,12 +352,14 @@ pub struct DynamicIndexWriter {
+     pub ctime: i64,
+ }
+ 
++#[cfg(unix)]
+ impl Drop for DynamicIndexWriter {
+     fn drop(&mut self) {
+         let _ = std::fs::remove_file(&self.tmp_filename); // ignore errors
+     }
+ }
+ 
++#[cfg(unix)]
+ impl DynamicIndexWriter {
+     pub fn create(store: Arc<ChunkStore>, path: &Path) -> Result<Self, Error> {
+         let shared_lock = store.try_shared_lock()?;
+@@ -394,6 +461,7 @@ impl DynamicIndexWriter {
+ /// Writer which splits a binary stream into dynamic sized chunks
+ ///
+ /// And store the resulting chunk list into the index file.
++#[cfg(unix)]
+ pub struct DynamicChunkWriter {
+     index: DynamicIndexWriter,
+     closed: bool,
+@@ -404,6 +472,7 @@ pub struct DynamicChunkWriter {
+     chunk_buffer: Vec<u8>,
+ }
+ 
++#[cfg(unix)]
+ impl DynamicChunkWriter {
+     pub fn new(index: DynamicIndexWriter, chunk_size: usize) -> Self {
+         Self {
+@@ -490,6 +559,7 @@ impl DynamicChunkWriter {
+     }
+ }
+ 
++#[cfg(unix)]
+ impl Write for DynamicChunkWriter {
+     fn write(&mut self, data: &[u8]) -> std::result::Result<usize, std::io::Error> {
+         let chunker = &mut self.chunker;
+diff --git a/pbs-datastore/src/fixed_index.rs b/pbs-datastore/src/fixed_index.rs
+index 9ed943fa..823c52b5 100644
+--- a/pbs-datastore/src/fixed_index.rs
++++ b/pbs-datastore/src/fixed_index.rs
+@@ -1,18 +1,28 @@
+ use std::fs::File;
++#[cfg(unix)]
+ use std::io::Write;
+ use std::io::{Seek, SeekFrom};
++#[cfg(unix)]
+ use std::os::unix::io::AsRawFd;
+-use std::path::{Path, PathBuf};
++use std::path::Path;
++#[cfg(unix)]
++use std::path::PathBuf;
++#[cfg(unix)]
+ use std::sync::Arc;
+ 
+ use anyhow::{bail, format_err, Error};
+ 
+ use proxmox_io::ReadExt;
++#[cfg(unix)]
+ use proxmox_sys::process_locker::ProcessLockSharedGuard;
++#[cfg(unix)]
+ use proxmox_uuid::Uuid;
+ 
++#[cfg(unix)]
+ use crate::chunk_stat::ChunkStat;
++#[cfg(unix)]
+ use crate::chunk_store::ChunkStore;
++#[cfg(unix)]
+ use crate::data_blob::ChunkInfo;
+ use crate::file_formats;
+ use crate::index::{ChunkReadInfo, IndexFile};
+@@ -38,7 +48,10 @@ pub struct FixedIndexReader {
+     pub chunk_size: usize,
+     pub size: u64,
+     index_length: usize,
++    #[cfg(unix)]
+     index: *mut u8,
++    #[cfg(not(unix))]
++    index: Vec<u8>,
+     pub uuid: [u8; 16],
+     pub ctime: i64,
+     pub index_csum: [u8; 32],
+@@ -48,6 +61,7 @@ pub struct FixedIndexReader {
+ unsafe impl Send for FixedIndexReader {}
+ unsafe impl Sync for FixedIndexReader {}
+ 
++#[cfg(unix)]
+ impl Drop for FixedIndexReader {
+     fn drop(&mut self) {
+         if let Err(err) = self.unmap() {
+@@ -64,6 +78,7 @@ impl FixedIndexReader {
+             .map_err(|err| format_err!("Unable to open fixed index {:?} - {}", path, err))
+     }
+ 
++    #[cfg(unix)]
+     pub fn new(mut file: std::fs::File) -> Result<Self, Error> {
+         file.seek(SeekFrom::Start(0))?;
+ 
+@@ -126,6 +141,58 @@ impl FixedIndexReader {
+         })
+     }
+ 
++    #[cfg(not(unix))]
++    pub fn new(mut file: std::fs::File) -> Result<Self, Error> {
++        use std::io::Read;
++
++        file.seek(SeekFrom::Start(0))?;
++
++        let header_size = std::mem::size_of::<FixedIndexHeader>();
++
++        let file_size = file.metadata()?.len() as usize;
++
++        if file_size < header_size {
++            bail!("index too small ({})", file_size);
++        }
++
++        let header: Box<FixedIndexHeader> = unsafe { file.read_host_value_boxed()? };
++
++        if header.magic != file_formats::FIXED_SIZED_CHUNK_INDEX_1_0 {
++            bail!("got unknown magic number");
++        }
++
++        let size = u64::from_le(header.size);
++        let ctime = i64::from_le(header.ctime);
++        let chunk_size = u64::from_le(header.chunk_size);
++
++        let index_length = ((size + chunk_size - 1) / chunk_size) as usize;
++        let index_size = index_length * 32;
++
++        let expected_index_size = file_size - header_size;
++        if index_size != expected_index_size {
++            bail!(
++                "got unexpected file size ({} != {})",
++                index_size,
++                expected_index_size
++            );
++        }
++
++        let mut index = vec![0u8; index_size];
++        file.read_exact(&mut index)?;
++
++        Ok(Self {
++            _file: file,
++            chunk_size: chunk_size as usize,
++            size,
++            index_length,
++            index,
++            ctime,
++            uuid: header.uuid,
++            index_csum: header.index_csum,
++        })
++    }
++
++    #[cfg(unix)]
+     fn unmap(&mut self) -> Result<(), Error> {
+         if self.index.is_null() {
+             return Ok(());
+@@ -154,7 +221,15 @@ impl IndexFile for FixedIndexReader {
+         if pos >= self.index_length {
+             None
+         } else {
+-            Some(unsafe { &*(self.index.add(pos * 32) as *const [u8; 32]) })
++            #[cfg(unix)]
++            {
++                Some(unsafe { &*(self.index.add(pos * 32) as *const [u8; 32]) })
++            }
++            #[cfg(not(unix))]
++            {
++                let offset = pos * 32;
++                Some(unsafe { &*(self.index[offset..offset + 32].as_ptr() as *const [u8; 32]) })
++            }
+         }
+     }
+ 
+@@ -214,6 +289,7 @@ impl IndexFile for FixedIndexReader {
+     }
+ }
+ 
++#[cfg(unix)]
+ pub struct FixedIndexWriter {
+     store: Arc<ChunkStore>,
+     file: File,
+@@ -229,8 +305,10 @@ pub struct FixedIndexWriter {
+ }
+ 
+ // `index` is mmap()ed which cannot be thread-local so should be sendable
++#[cfg(unix)]
+ unsafe impl Send for FixedIndexWriter {}
+ 
++#[cfg(unix)]
+ impl Drop for FixedIndexWriter {
+     fn drop(&mut self) {
+         let _ = std::fs::remove_file(&self.tmp_filename); // ignore errors
+@@ -240,6 +318,7 @@ impl Drop for FixedIndexWriter {
+     }
+ }
+ 
++#[cfg(unix)]
+ impl FixedIndexWriter {
+     #[allow(clippy::cast_ptr_alignment)]
+     pub fn create(
+diff --git a/pbs-datastore/src/lib.rs b/pbs-datastore/src/lib.rs
+index 43050162..7e0ed694 100644
+--- a/pbs-datastore/src/lib.rs
++++ b/pbs-datastore/src/lib.rs
+@@ -167,13 +167,11 @@ macro_rules! PROXMOX_BACKUP_READER_PROTOCOL_ID_V1 {
+     };
+ }
+ 
+-pub mod backup_info;
+ pub mod cached_chunk_reader;
+ pub mod catalog;
+ pub mod checksum_reader;
+ pub mod checksum_writer;
+ pub mod chunk_stat;
+-pub mod chunk_store;
+ pub mod chunker;
+ pub mod crypt_reader;
+ pub mod crypt_writer;
+@@ -184,18 +182,13 @@ pub mod file_formats;
+ pub mod index;
+ pub mod manifest;
+ pub mod paperkey;
++#[cfg(unix)]
+ pub mod prune;
+ pub mod read_chunk;
+ pub mod store_progress;
+-pub mod task_tracking;
+ 
+-pub mod dynamic_index;
+-pub mod fixed_index;
+-
+-pub use backup_info::{BackupDir, BackupGroup, BackupInfo};
+ pub use checksum_reader::ChecksumReader;
+ pub use checksum_writer::ChecksumWriter;
+-pub use chunk_store::ChunkStore;
+ pub use chunker::Chunker;
+ pub use crypt_reader::CryptReader;
+ pub use crypt_writer::CryptWriter;
+@@ -205,16 +198,40 @@ pub use data_blob_writer::DataBlobWriter;
+ pub use manifest::BackupManifest;
+ pub use store_progress::StoreProgress;
+ 
++// Unix-only modules that depend on nix/libc/mmap/fd operations
++#[cfg(unix)]
++pub mod backup_info;
++#[cfg(unix)]
++pub mod chunk_store;
++#[cfg(unix)]
++pub mod task_tracking;
++// Reader parts are cross-platform, Writer parts are unix-only (via cfg within)
++pub mod dynamic_index;
++pub mod fixed_index;
++
++#[cfg(unix)]
++pub use backup_info::{BackupDir, BackupGroup, BackupInfo};
++#[cfg(unix)]
++pub use chunk_store::ChunkStore;
++
++#[cfg(unix)]
+ mod datastore;
++#[cfg(unix)]
+ pub use datastore::{check_backup_owner, DataStore};
+ 
++#[cfg(unix)]
+ mod hierarchy;
++#[cfg(unix)]
+ pub use hierarchy::{
+     ListGroups, ListGroupsType, ListNamespaces, ListNamespacesRecursive, ListSnapshots,
+ };
+ 
++#[cfg(unix)]
+ mod snapshot_reader;
++#[cfg(unix)]
+ pub use snapshot_reader::SnapshotReader;
+ 
++#[cfg(unix)]
+ mod local_chunk_reader;
++#[cfg(unix)]
+ pub use local_chunk_reader::LocalChunkReader;
+diff --git a/pbs-datastore/src/paperkey.rs b/pbs-datastore/src/paperkey.rs
+index 14b62264..d2e07a15 100644
+--- a/pbs-datastore/src/paperkey.rs
++++ b/pbs-datastore/src/paperkey.rs
+@@ -247,7 +247,18 @@ fn generate_qr_code(output_type: &str, lines: &[String]) -> Result<Vec<u8>, Erro
+         .wait_with_output()
+         .map_err(|_| format_err!("Failed to read stdout"))?;
+ 
++    #[cfg(unix)]
+     let output = proxmox_sys::command::command_output(output, None)?;
++    #[cfg(not(unix))]
++    let output = {
++        if !output.status.success() {
++            bail!(
++                "command failed with {}",
++                output.status
++            );
++        }
++        output.stdout
++    };
+ 
+     Ok(output)
+ }

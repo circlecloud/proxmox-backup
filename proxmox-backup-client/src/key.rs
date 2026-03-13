@@ -10,7 +10,9 @@ use proxmox_router::cli::{
     ColumnConfig, OUTPUT_FORMAT,
 };
 use proxmox_schema::{api, ApiType, ReturnType};
+#[cfg(unix)]
 use proxmox_sys::fs::{file_get_contents, replace_file, CreateOptions};
+#[cfg(unix)]
 use proxmox_sys::linux::tty;
 
 use pbs_api_types::{Kdf, KeyInfo, PASSWORD_HINT_SCHEMA};
@@ -87,7 +89,10 @@ fn create(kdf: Option<Kdf>, path: Option<String>, hint: Option<String>) -> Resul
     let kdf = kdf.unwrap_or_default();
 
     let mut key = [0u8; 32];
+    #[cfg(unix)]
     proxmox_sys::linux::fill_with_random_data(&mut key)?;
+    #[cfg(not(unix))]
+    openssl::rand::rand_bytes(&mut key)?;
 
     match kdf {
         Kdf::None => {
@@ -105,12 +110,18 @@ fn create(kdf: Option<Kdf>, path: Option<String>, hint: Option<String>) -> Resul
                 bail!("unable to read passphrase - no tty");
             }
 
-            let password = tty::read_and_verify_password("Encryption Key Password: ")?;
+            #[cfg(not(unix))]
+            bail!("interactive password input is not yet supported on this platform");
 
-            let mut key_config = KeyConfig::with_key(&key, &password, kdf)?;
-            key_config.hint = hint;
+            #[cfg(unix)]
+            {
+                let password = tty::read_and_verify_password("Encryption Key Password: ")?;
 
-            key_config.store(&path, false)?;
+                let mut key_config = KeyConfig::with_key(&key, &password, kdf)?;
+                key_config.hint = hint;
+
+                key_config.store(&path, false)?;
+            }
         }
     }
 
@@ -162,8 +173,21 @@ async fn import_with_master_key(
         }
     };
 
+    #[cfg(unix)]
     let encrypted_key = file_get_contents(encrypted_keyfile)?;
+    #[cfg(not(unix))]
+    let encrypted_key = std::fs::read(encrypted_keyfile)?;
+
+    #[cfg(unix)]
     let master_key = file_get_contents(master_keyfile)?;
+    #[cfg(not(unix))]
+    let master_key = std::fs::read(master_keyfile)?;
+
+    #[cfg(not(unix))]
+    bail!("interactive password input is not yet supported on this platform");
+
+    #[cfg(unix)]
+    {
     let password = tty::read_password("Master Key Password: ")?;
 
     let master_key = openssl::pkey::PKey::private_key_from_pem_passphrase(&master_key, &password)
@@ -187,17 +211,24 @@ async fn import_with_master_key(
             key_config.store(path, true)?;
         }
         Kdf::Scrypt | Kdf::PBKDF2 => {
-            let password = tty::read_and_verify_password("New Password: ")?;
+            #[cfg(not(unix))]
+            bail!("interactive password input is not yet supported on this platform");
 
-            let mut new_key_config = KeyConfig::with_key(&key, &password, kdf)?;
-            new_key_config.created = created; // keep original value
-            new_key_config.hint = hint;
+            #[cfg(unix)]
+            {
+                let password = tty::read_and_verify_password("New Password: ")?;
 
-            new_key_config.store(path, true)?;
+                let mut new_key_config = KeyConfig::with_key(&key, &password, kdf)?;
+                new_key_config.created = created; // keep original value
+                new_key_config.hint = hint;
+
+                new_key_config.store(path, true)?;
+            }
         }
     }
 
     Ok(())
+    } // end #[cfg(unix)]
 }
 
 #[api(
@@ -256,13 +287,19 @@ fn change_passphrase(
             key_config.store(&path, true)?;
         }
         Kdf::Scrypt | Kdf::PBKDF2 => {
-            let password = tty::read_and_verify_password("New Password: ")?;
+            #[cfg(not(unix))]
+            bail!("interactive password input is not yet supported on this platform");
 
-            let mut new_key_config = KeyConfig::with_key(&key, &password, kdf)?;
-            new_key_config.created = created; // keep original value
-            new_key_config.hint = hint;
+            #[cfg(unix)]
+            {
+                let password = tty::read_and_verify_password("New Password: ")?;
 
-            new_key_config.store(&path, true)?;
+                let mut new_key_config = KeyConfig::with_key(&key, &password, kdf)?;
+                new_key_config.created = created; // keep original value
+                new_key_config.hint = hint;
+
+                new_key_config.store(&path, true)?;
+            }
         }
     }
 
@@ -291,7 +328,10 @@ fn show_key(path: Option<String>, param: Value) -> Result<(), Error> {
             .ok_or_else(|| format_err!("no encryption file provided and no default file found"))?,
     };
 
+    #[cfg(unix)]
     let config: KeyConfig = serde_json::from_slice(&file_get_contents(&path)?)?;
+    #[cfg(not(unix))]
+    let config: KeyConfig = serde_json::from_slice(&std::fs::read(&path)?)?;
 
     let output_format = get_output_format(&param);
 
@@ -333,7 +373,10 @@ fn show_key(path: Option<String>, param: Value) -> Result<(), Error> {
 /// The imported key will be used as default master key for future invocations by the same local
 /// user.
 fn import_master_pubkey(path: String) -> Result<(), Error> {
+    #[cfg(unix)]
     let pem_data = file_get_contents(&path)?;
+    #[cfg(not(unix))]
+    let pem_data = std::fs::read(&path)?;
 
     match openssl::pkey::PKey::public_key_from_pem(&pem_data) {
         Ok(key) => {
@@ -348,7 +391,10 @@ fn import_master_pubkey(path: String) -> Result<(), Error> {
 
     let target_path = place_default_master_pubkey()?;
 
+    #[cfg(unix)]
     replace_file(&target_path, &pem_data, CreateOptions::new(), true)?;
+    #[cfg(not(unix))]
+    std::fs::write(&target_path, &pem_data)?;
 
     log::info!("Imported public master key to {:?}", target_path);
 
@@ -364,38 +410,44 @@ fn create_master_key() -> Result<(), Error> {
         bail!("unable to create master key - no tty");
     }
 
-    let bits = 4096;
-    log::info!("Generating {}-bit RSA key..", bits);
-    let rsa = openssl::rsa::Rsa::generate(bits)?;
-    let public =
-        openssl::rsa::Rsa::from_public_components(rsa.n().to_owned()?, rsa.e().to_owned()?)?;
-    let info = RsaPubKeyInfo::try_from(public)?;
-    log::info!("Modulus: {}", info.modulus);
-    log::info!("Exponent: {}\n", info.exponent);
+    #[cfg(not(unix))]
+    bail!("interactive password input is not yet supported on this platform");
 
-    let pkey = openssl::pkey::PKey::from_rsa(rsa)?;
+    #[cfg(unix)]
+    {
+        let bits = 4096;
+        log::info!("Generating {}-bit RSA key..", bits);
+        let rsa = openssl::rsa::Rsa::generate(bits)?;
+        let public =
+            openssl::rsa::Rsa::from_public_components(rsa.n().to_owned()?, rsa.e().to_owned()?)?;
+        let info = RsaPubKeyInfo::try_from(public)?;
+        log::info!("Modulus: {}", info.modulus);
+        log::info!("Exponent: {}\n", info.exponent);
 
-    let password = String::from_utf8(tty::read_and_verify_password("Master Key Password: ")?)?;
+        let pkey = openssl::pkey::PKey::from_rsa(rsa)?;
 
-    let pub_key: Vec<u8> = pkey.public_key_to_pem()?;
-    let filename_pub = "master-public.pem";
-    log::info!("Writing public master key to {}", filename_pub);
-    replace_file(filename_pub, pub_key.as_slice(), CreateOptions::new(), true)?;
+        let password = String::from_utf8(tty::read_and_verify_password("Master Key Password: ")?)?;
 
-    let cipher = openssl::symm::Cipher::aes_256_cbc();
-    let priv_key: Vec<u8> =
-        pkey.private_key_to_pem_pkcs8_passphrase(cipher, password.as_bytes())?;
+        let pub_key: Vec<u8> = pkey.public_key_to_pem()?;
+        let filename_pub = "master-public.pem";
+        log::info!("Writing public master key to {}", filename_pub);
+        replace_file(filename_pub, pub_key.as_slice(), CreateOptions::new(), true)?;
 
-    let filename_priv = "master-private.pem";
-    log::info!("Writing private master key to {}", filename_priv);
-    replace_file(
-        filename_priv,
-        priv_key.as_slice(),
-        CreateOptions::new(),
-        true,
-    )?;
+        let cipher = openssl::symm::Cipher::aes_256_cbc();
+        let priv_key: Vec<u8> =
+            pkey.private_key_to_pem_pkcs8_passphrase(cipher, password.as_bytes())?;
 
-    Ok(())
+        let filename_priv = "master-private.pem";
+        log::info!("Writing private master key to {}", filename_priv);
+        replace_file(
+            filename_priv,
+            priv_key.as_slice(),
+            CreateOptions::new(),
+            true,
+        )?;
+
+        Ok(())
+    }
 }
 
 #[api(
@@ -424,7 +476,10 @@ fn show_master_pubkey(path: Option<String>, param: Value) -> Result<(), Error> {
 
     let output_format = get_output_format(&param);
 
+    #[cfg(unix)]
     let pem_data = file_get_contents(path.clone())?;
+    #[cfg(not(unix))]
+    let pem_data = std::fs::read(path.clone())?;
     let rsa = openssl::rsa::Rsa::public_key_from_pem(&pem_data)?;
 
     let mut info = RsaPubKeyInfo::try_from(rsa)?;
@@ -480,7 +535,10 @@ fn paper_key(
             .ok_or_else(|| format_err!("no encryption file provided and no default file found"))?,
     };
 
+    #[cfg(unix)]
     let data = file_get_contents(path)?;
+    #[cfg(not(unix))]
+    let data = std::fs::read(path)?;
     let data = String::from_utf8(data)?;
 
     generate_paper_key(std::io::stdout(), &data, subject, output_format)

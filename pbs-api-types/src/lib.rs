@@ -288,6 +288,7 @@ pub enum NodePowerCommand {
     Shutdown,
 }
 
+/// Task state type.
 #[api()]
 #[derive(Eq, PartialEq, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

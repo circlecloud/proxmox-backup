@@ -3,16 +3,17 @@ use std::collections::HashMap;
 use std::env::VarError::{NotPresent, NotUnicode};
 use std::fs::File;
 use std::io::{BufRead, BufReader};
+#[cfg(unix)]
 use std::os::unix::io::FromRawFd;
 use std::process::Command;
 
 use anyhow::{bail, format_err, Context, Error};
 use serde_json::{json, Value};
-use xdg::BaseDirectories;
 
 use proxmox_http::uri::json_object_to_query;
 use proxmox_router::cli::{complete_file_name, shellword_split};
 use proxmox_schema::*;
+#[cfg(unix)]
 use proxmox_sys::fs::file_get_json;
 
 use pbs_api_types::{Authid, BackupNamespace, RateLimitConfig, UserWithTokens, BACKUP_REPO_URL};
@@ -79,8 +80,16 @@ pub fn get_secret_from_env(base_name: &str) -> Result<Option<String>, Error> {
                     err
                 )
             })?;
-            let mut file = unsafe { File::from_raw_fd(fd) };
-            return Ok(Some(firstline_file(&mut file)?));
+            #[cfg(unix)]
+            {
+                let mut file = unsafe { File::from_raw_fd(fd) };
+                return Ok(Some(firstline_file(&mut file)?));
+            }
+            #[cfg(not(unix))]
+            {
+                let _ = fd;
+                bail!("{} is not supported on this platform", env_name);
+            }
         }
         Err(NotUnicode(_)) => bail!(format!("{} contains bad characters", env_name)),
         Err(NotPresent) => {}
@@ -103,7 +112,22 @@ pub fn get_secret_from_env(base_name: &str) -> Result<Option<String>, Error> {
             let args = shellword_split(command)?;
             let mut command = Command::new(&args[0]);
             command.args(&args[1..]);
-            let output = proxmox_sys::command::run_command(command, None)?;
+            let output = {
+                #[cfg(unix)]
+                {
+                    proxmox_sys::command::run_command(command, None)?
+                }
+                #[cfg(not(unix))]
+                {
+                    let output = command.output()
+                        .map_err(|err| format_err!("failed to execute command - {}", err))?;
+                    if !output.status.success() {
+                        bail!("command failed with {}", output.status);
+                    }
+                    String::from_utf8(output.stdout)
+                        .map_err(|err| format_err!("command output is not valid UTF-8 - {}", err))?
+                }
+            };
             return Ok(Some(firstline(output)));
         }
         Err(NotUnicode(_)) => bail!(format!("{} contains bad characters", env_name)),
@@ -403,7 +427,7 @@ pub async fn complete_auth_id_do(param: &HashMap<String, String>) -> Vec<String>
 pub fn complete_repository(_arg: &str, _param: &HashMap<String, String>) -> Vec<String> {
     let mut result = vec![];
 
-    let base = match BaseDirectories::with_prefix("proxmox-backup") {
+    let base = match base_directories() {
         Ok(v) => v,
         _ => return result,
     };
@@ -414,7 +438,13 @@ pub fn complete_repository(_arg: &str, _param: &HashMap<String, String>) -> Vec<
         _ => return result,
     };
 
+    #[cfg(unix)]
     let data = file_get_json(path, None).unwrap_or_else(|_| json!({}));
+    #[cfg(not(unix))]
+    let data = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_else(|| json!({}));
 
     if let Some(map) = data.as_object() {
         for (repo, _count) in map {
@@ -502,8 +532,90 @@ pub async fn complete_namespace_do(
     result
 }
 
-pub fn base_directories() -> Result<xdg::BaseDirectories, Error> {
-    xdg::BaseDirectories::with_prefix("proxmox-backup").map_err(Error::from)
+/// Wrapper around platform-specific base directories.
+///
+/// On Unix, uses XDG base directories.
+/// On Windows, uses %APPDATA%\proxmox-backup.
+pub struct PbsBaseDirectories {
+    #[cfg(unix)]
+    inner: xdg::BaseDirectories,
+    #[cfg(not(unix))]
+    base_path: std::path::PathBuf,
+}
+
+impl PbsBaseDirectories {
+    #[cfg(unix)]
+    fn new() -> Result<Self, Error> {
+        Ok(Self {
+            inner: xdg::BaseDirectories::with_prefix("proxmox-backup")?,
+        })
+    }
+
+    #[cfg(not(unix))]
+    fn new() -> Result<Self, Error> {
+        let appdata = std::env::var("APPDATA")
+            .map_err(|_| format_err!("APPDATA environment variable not set"))?;
+        Ok(Self {
+            base_path: std::path::PathBuf::from(appdata).join("proxmox-backup"),
+        })
+    }
+
+    pub fn find_config_file(
+        &self,
+        file_name: impl AsRef<std::path::Path>,
+    ) -> Option<std::path::PathBuf> {
+        #[cfg(unix)]
+        {
+            self.inner.find_config_file(file_name)
+        }
+        #[cfg(not(unix))]
+        {
+            let path = self.base_path.join("config").join(file_name.as_ref());
+            if path.exists() {
+                Some(path)
+            } else {
+                None
+            }
+        }
+    }
+
+    pub fn place_config_file(
+        &self,
+        file_name: impl AsRef<std::path::Path>,
+    ) -> Result<std::path::PathBuf, Error> {
+        #[cfg(unix)]
+        {
+            self.inner
+                .place_config_file(file_name)
+                .map_err(Error::from)
+        }
+        #[cfg(not(unix))]
+        {
+            let dir = self.base_path.join("config");
+            std::fs::create_dir_all(&dir)?;
+            Ok(dir.join(file_name.as_ref()))
+        }
+    }
+
+    pub fn place_cache_file(
+        &self,
+        file_name: impl AsRef<std::path::Path>,
+    ) -> Result<std::path::PathBuf, Error> {
+        #[cfg(unix)]
+        {
+            self.inner.place_cache_file(file_name).map_err(Error::from)
+        }
+        #[cfg(not(unix))]
+        {
+            let dir = self.base_path.join("cache");
+            std::fs::create_dir_all(&dir)?;
+            Ok(dir.join(file_name.as_ref()))
+        }
+    }
+}
+
+pub fn base_directories() -> Result<PbsBaseDirectories, Error> {
+    PbsBaseDirectories::new()
 }
 
 /// Convenience helper for better error messages:
@@ -523,6 +635,6 @@ pub fn place_xdg_file(
 ) -> Result<std::path::PathBuf, Error> {
     let file_name = file_name.as_ref();
     base_directories()
-        .and_then(|base| base.place_config_file(file_name).map_err(Error::from))
-        .with_context(|| format!("failed to place {} in xdg home", description))
+        .and_then(|base| base.place_config_file(file_name))
+        .with_context(|| format!("failed to place {} in config home", description))
 }

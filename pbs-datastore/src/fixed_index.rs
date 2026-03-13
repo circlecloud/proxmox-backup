@@ -1,18 +1,28 @@
 use std::fs::File;
+#[cfg(unix)]
 use std::io::Write;
 use std::io::{Seek, SeekFrom};
+#[cfg(unix)]
 use std::os::unix::io::AsRawFd;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(unix)]
+use std::path::PathBuf;
+#[cfg(unix)]
 use std::sync::Arc;
 
 use anyhow::{bail, format_err, Error};
 
 use proxmox_io::ReadExt;
+#[cfg(unix)]
 use proxmox_sys::process_locker::ProcessLockSharedGuard;
+#[cfg(unix)]
 use proxmox_uuid::Uuid;
 
+#[cfg(unix)]
 use crate::chunk_stat::ChunkStat;
+#[cfg(unix)]
 use crate::chunk_store::ChunkStore;
+#[cfg(unix)]
 use crate::data_blob::ChunkInfo;
 use crate::file_formats;
 use crate::index::{ChunkReadInfo, IndexFile};
@@ -38,7 +48,10 @@ pub struct FixedIndexReader {
     pub chunk_size: usize,
     pub size: u64,
     index_length: usize,
+    #[cfg(unix)]
     index: *mut u8,
+    #[cfg(not(unix))]
+    index: Vec<u8>,
     pub uuid: [u8; 16],
     pub ctime: i64,
     pub index_csum: [u8; 32],
@@ -48,6 +61,7 @@ pub struct FixedIndexReader {
 unsafe impl Send for FixedIndexReader {}
 unsafe impl Sync for FixedIndexReader {}
 
+#[cfg(unix)]
 impl Drop for FixedIndexReader {
     fn drop(&mut self) {
         if let Err(err) = self.unmap() {
@@ -64,6 +78,7 @@ impl FixedIndexReader {
             .map_err(|err| format_err!("Unable to open fixed index {:?} - {}", path, err))
     }
 
+    #[cfg(unix)]
     pub fn new(mut file: std::fs::File) -> Result<Self, Error> {
         file.seek(SeekFrom::Start(0))?;
 
@@ -126,6 +141,58 @@ impl FixedIndexReader {
         })
     }
 
+    #[cfg(not(unix))]
+    pub fn new(mut file: std::fs::File) -> Result<Self, Error> {
+        use std::io::Read;
+
+        file.seek(SeekFrom::Start(0))?;
+
+        let header_size = std::mem::size_of::<FixedIndexHeader>();
+
+        let file_size = file.metadata()?.len() as usize;
+
+        if file_size < header_size {
+            bail!("index too small ({})", file_size);
+        }
+
+        let header: Box<FixedIndexHeader> = unsafe { file.read_host_value_boxed()? };
+
+        if header.magic != file_formats::FIXED_SIZED_CHUNK_INDEX_1_0 {
+            bail!("got unknown magic number");
+        }
+
+        let size = u64::from_le(header.size);
+        let ctime = i64::from_le(header.ctime);
+        let chunk_size = u64::from_le(header.chunk_size);
+
+        let index_length = ((size + chunk_size - 1) / chunk_size) as usize;
+        let index_size = index_length * 32;
+
+        let expected_index_size = file_size - header_size;
+        if index_size != expected_index_size {
+            bail!(
+                "got unexpected file size ({} != {})",
+                index_size,
+                expected_index_size
+            );
+        }
+
+        let mut index = vec![0u8; index_size];
+        file.read_exact(&mut index)?;
+
+        Ok(Self {
+            _file: file,
+            chunk_size: chunk_size as usize,
+            size,
+            index_length,
+            index,
+            ctime,
+            uuid: header.uuid,
+            index_csum: header.index_csum,
+        })
+    }
+
+    #[cfg(unix)]
     fn unmap(&mut self) -> Result<(), Error> {
         if self.index.is_null() {
             return Ok(());
@@ -154,7 +221,15 @@ impl IndexFile for FixedIndexReader {
         if pos >= self.index_length {
             None
         } else {
-            Some(unsafe { &*(self.index.add(pos * 32) as *const [u8; 32]) })
+            #[cfg(unix)]
+            {
+                Some(unsafe { &*(self.index.add(pos * 32) as *const [u8; 32]) })
+            }
+            #[cfg(not(unix))]
+            {
+                let offset = pos * 32;
+                Some(unsafe { &*(self.index[offset..offset + 32].as_ptr() as *const [u8; 32]) })
+            }
         }
     }
 
@@ -214,6 +289,7 @@ impl IndexFile for FixedIndexReader {
     }
 }
 
+#[cfg(unix)]
 pub struct FixedIndexWriter {
     store: Arc<ChunkStore>,
     file: File,
@@ -229,8 +305,10 @@ pub struct FixedIndexWriter {
 }
 
 // `index` is mmap()ed which cannot be thread-local so should be sendable
+#[cfg(unix)]
 unsafe impl Send for FixedIndexWriter {}
 
+#[cfg(unix)]
 impl Drop for FixedIndexWriter {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.tmp_filename); // ignore errors
@@ -240,6 +318,7 @@ impl Drop for FixedIndexWriter {
     }
 }
 
+#[cfg(unix)]
 impl FixedIndexWriter {
     #[allow(clippy::cast_ptr_alignment)]
     pub fn create(

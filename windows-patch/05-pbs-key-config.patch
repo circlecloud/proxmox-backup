@@ -1,0 +1,146 @@
+diff --git a/pbs-key-config/Cargo.toml b/pbs-key-config/Cargo.toml
+index fe280c49..4602e8df 100644
+--- a/pbs-key-config/Cargo.toml
++++ b/pbs-key-config/Cargo.toml
+@@ -7,15 +7,17 @@ description = "Encryption key configuration and usage for PBS clients"
+ 
+ [dependencies]
+ anyhow.workspace = true
+-nix.workspace = true
+ openssl.workspace = true
+ serde.workspace = true
+ serde_json.workspace = true
+ 
+ proxmox-lang.workspace = true
+ proxmox-serde.workspace = true
+-proxmox-sys.workspace = true
+ proxmox-time.workspace = true
+ 
+ pbs-api-types.workspace = true
+ pbs-tools.workspace = true
++
++[target.'cfg(unix)'.dependencies]
++nix.workspace = true
++proxmox-sys.workspace = true
+diff --git a/pbs-key-config/src/lib.rs b/pbs-key-config/src/lib.rs
+index 30af916f..df302c84 100644
+--- a/pbs-key-config/src/lib.rs
++++ b/pbs-key-config/src/lib.rs
+@@ -5,7 +5,8 @@ use anyhow::{bail, format_err, Context, Error};
+ use serde::{Deserialize, Serialize};
+ 
+ use proxmox_lang::try_block;
+-use proxmox_sys::fs::{file_get_contents, replace_file, CreateOptions};
++#[cfg(unix)]
++use proxmox_sys::fs::{replace_file, CreateOptions};
+ 
+ use pbs_api_types::{Fingerprint, Kdf, KeyInfo};
+ 
+@@ -98,7 +99,10 @@ impl KeyConfig {
+     /// Creates a new key using random data, protected by passphrase.
+     pub fn new(passphrase: &[u8], kdf: Kdf) -> Result<([u8; 32], Self), Error> {
+         let mut key = [0u8; 32];
++        #[cfg(unix)]
+         proxmox_sys::linux::fill_with_random_data(&mut key)?;
++        #[cfg(not(unix))]
++        openssl::rand::rand_bytes(&mut key)?;
+         let key_config = Self::with_key(&key, passphrase, kdf)?;
+         Ok((key, key_config))
+     }
+@@ -126,7 +130,14 @@ impl KeyConfig {
+             bail!("got strange key length ({} != 32)", raw_key.len())
+         }
+ 
++        #[cfg(unix)]
+         let salt = proxmox_sys::linux::random_data(32)?;
++        #[cfg(not(unix))]
++        let salt = {
++            let mut buf = vec![0u8; 32];
++            openssl::rand::rand_bytes(&mut buf)?;
++            buf
++        };
+ 
+         let kdf = match kdf {
+             Kdf::Scrypt => KeyDerivationConfig::Scrypt {
+@@ -145,7 +156,14 @@ impl KeyConfig {
+ 
+         let cipher = openssl::symm::Cipher::aes_256_gcm();
+ 
++        #[cfg(unix)]
+         let iv = proxmox_sys::linux::random_data(16)?;
++        #[cfg(not(unix))]
++        let iv = {
++            let mut buf = vec![0u8; 16];
++            openssl::rand::rand_bytes(&mut buf)?;
++            buf
++        };
+         let mut tag = [0u8; 16];
+ 
+         let encrypted_key =
+@@ -174,7 +192,7 @@ impl KeyConfig {
+ 
+     /// Loads a KeyConfig from path
+     pub fn load<P: AsRef<Path>>(path: P) -> Result<KeyConfig, Error> {
+-        let keydata = file_get_contents(path)?;
++        let keydata = std::fs::read(path.as_ref())?;
+         let key_config: KeyConfig = serde_json::from_reader(&keydata[..])?;
+         Ok(key_config)
+     }
+@@ -242,18 +260,37 @@ impl KeyConfig {
+ 
+         try_block!({
+             if replace {
+-                let mode = nix::sys::stat::Mode::S_IRUSR | nix::sys::stat::Mode::S_IWUSR;
+-                replace_file(path, data.as_bytes(), CreateOptions::new().perm(mode), true)?;
++                #[cfg(unix)]
++                {
++                    let mode = nix::sys::stat::Mode::S_IRUSR | nix::sys::stat::Mode::S_IWUSR;
++                    replace_file(path, data.as_bytes(), CreateOptions::new().perm(mode), true)?;
++                }
++                #[cfg(not(unix))]
++                {
++                    std::fs::write(path, data.as_bytes())?;
++                }
+             } else {
+-                use std::os::unix::fs::OpenOptionsExt;
+-
+-                let mut file = std::fs::OpenOptions::new()
+-                    .write(true)
+-                    .mode(0o0600)
+-                    .create_new(true)
+-                    .open(path)?;
+-
+-                file.write_all(data.as_bytes())?;
++                #[cfg(unix)]
++                {
++                    use std::os::unix::fs::OpenOptionsExt;
++
++                    let mut file = std::fs::OpenOptions::new()
++                        .write(true)
++                        .mode(0o0600)
++                        .create_new(true)
++                        .open(path)?;
++
++                    file.write_all(data.as_bytes())?;
++                }
++                #[cfg(not(unix))]
++                {
++                    let mut file = std::fs::OpenOptions::new()
++                        .write(true)
++                        .create_new(true)
++                        .open(path)?;
++
++                    file.write_all(data.as_bytes())?;
++                }
+             }
+ 
+             Ok(())
+@@ -269,7 +306,7 @@ pub fn load_and_decrypt_key(
+     path: &std::path::Path,
+     passphrase: &dyn Fn() -> Result<Vec<u8>, Error>,
+ ) -> Result<([u8; 32], i64, Fingerprint), Error> {
+-    decrypt_key(&file_get_contents(path)?, passphrase)
++    decrypt_key(&std::fs::read(path)?, passphrase)
+         .with_context(|| format!("failed to load decryption key from {:?}", path))
+ }
+ 

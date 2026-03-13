@@ -6,7 +6,6 @@ use std::sync::{
 use anyhow::{bail, Error};
 use futures::*;
 use serde_json::{json, Value};
-use tokio::signal::unix::{signal, SignalKind};
 
 use proxmox_router::cli::format_and_print_result;
 
@@ -26,17 +25,33 @@ pub async fn display_task_log(
     strip_date: bool,
     forward_interrupt: bool,
 ) -> Result<(), Error> {
-    let mut signal_stream = signal(SignalKind::interrupt())?;
     let abort_count = Arc::new(AtomicUsize::new(0));
     let abort_count2 = Arc::clone(&abort_count);
 
     let abort_future = async move {
-        while signal_stream.recv().await.is_some() {
-            log::info!("got shutdown request (SIGINT)");
-            let prev_count = abort_count2.fetch_add(1, Ordering::SeqCst);
-            if prev_count >= 1 {
-                log::info!("forced exit (task still running)");
-                break;
+        #[cfg(unix)]
+        {
+            use tokio::signal::unix::{signal, SignalKind};
+            let mut signal_stream = signal(SignalKind::interrupt())?;
+            while signal_stream.recv().await.is_some() {
+                log::info!("got shutdown request (SIGINT)");
+                let prev_count = abort_count2.fetch_add(1, Ordering::SeqCst);
+                if prev_count >= 1 {
+                    log::info!("forced exit (task still running)");
+                    break;
+                }
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            loop {
+                tokio::signal::ctrl_c().await?;
+                log::info!("got shutdown request (Ctrl-C)");
+                let prev_count = abort_count2.fetch_add(1, Ordering::SeqCst);
+                if prev_count >= 1 {
+                    log::info!("forced exit (task still running)");
+                    break;
+                }
             }
         }
         Ok::<_, Error>(())

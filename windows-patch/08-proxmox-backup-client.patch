@@ -1,0 +1,795 @@
+diff --git a/proxmox-backup-client/Cargo.toml b/proxmox-backup-client/Cargo.toml
+index 40de2450..fee362e3 100644
+--- a/proxmox-backup-client/Cargo.toml
++++ b/proxmox-backup-client/Cargo.toml
+@@ -8,37 +8,40 @@ edition.workspace = true
+ anyhow.workspace = true
+ futures.workspace = true
+ hyper.workspace = true
+-libc.workspace = true
+ log.workspace = true
+-nix.workspace = true
+ openssl.workspace = true
+ serde.workspace = true
+ serde_json.workspace = true
+ tokio = { workspace = true, features = [ "rt", "rt-multi-thread" ] }
+ tokio-stream.workspace = true
+ tokio-util = { workspace = true, features = [ "codec" ] }
+-xdg.workspace = true
+ zstd.workspace = true
+ 
+ pathpatterns.workspace = true
+ pxar.workspace = true
+ 
+ proxmox-async.workspace = true
+-proxmox-fuse.workspace = true
++proxmox-http.workspace = true
+ proxmox-human-byte.workspace = true
+ proxmox-io.workspace = true
+ proxmox-router = { workspace = true, features = [ "cli" ] }
+ proxmox-schema = { workspace = true, features = [ "api-macro" ] }
+ proxmox-sortable-macro.workspace = true
+-proxmox-sys.workspace = true
+ proxmox-time.workspace = true
+ 
+ pbs-api-types.workspace = true
+ pbs-buildcfg.workspace = true
+ pbs-client.workspace = true
+-pbs-config.workspace = true
+ pbs-datastore.workspace = true
+-pbs-fuse-loop.workspace = true
+ pbs-key-config.workspace = true
+-pbs-pxar-fuse.workspace = true
+ pbs-tools.workspace = true
++
++[target.'cfg(unix)'.dependencies]
++libc.workspace = true
++nix.workspace = true
++xdg.workspace = true
++proxmox-fuse.workspace = true
++proxmox-sys.workspace = true
++pbs-config.workspace = true
++pbs-fuse-loop.workspace = true
++pbs-pxar-fuse.workspace = true
+diff --git a/proxmox-backup-client/src/bin/dump-catalog-shell-cli.rs b/proxmox-backup-client/src/bin/dump-catalog-shell-cli.rs
+index 3ca2433e..016bf5f3 100644
+--- a/proxmox-backup-client/src/bin/dump-catalog-shell-cli.rs
++++ b/proxmox-backup-client/src/bin/dump-catalog-shell-cli.rs
+@@ -1,11 +1,12 @@
+ use anyhow::Error;
+ 
+-use proxmox_router::cli::*;
+-use proxmox_schema::format::*;
++#[cfg(unix)]
++fn main() -> Result<(), Error> {
++    use proxmox_router::cli::*;
++    use proxmox_schema::format::*;
+ 
+-use pbs_client::catalog_shell::catalog_shell_cli;
++    use pbs_client::catalog_shell::catalog_shell_cli;
+ 
+-fn main() -> Result<(), Error> {
+     match catalog_shell_cli() {
+         CommandLineInterface::Nested(map) => {
+             let usage = generate_nested_usage("", &map, DocumentationFormat::ReST);
+@@ -16,3 +17,9 @@ fn main() -> Result<(), Error> {
+ 
+     Ok(())
+ }
++
++#[cfg(not(unix))]
++fn main() -> Result<(), Error> {
++    eprintln!("catalog shell CLI is not supported on this platform");
++    std::process::exit(1);
++}
+diff --git a/proxmox-backup-client/src/key.rs b/proxmox-backup-client/src/key.rs
+index 748cd9d3..09f99d9f 100644
+--- a/proxmox-backup-client/src/key.rs
++++ b/proxmox-backup-client/src/key.rs
+@@ -10,7 +10,9 @@ use proxmox_router::cli::{
+     ColumnConfig, OUTPUT_FORMAT,
+ };
+ use proxmox_schema::{api, ApiType, ReturnType};
++#[cfg(unix)]
+ use proxmox_sys::fs::{file_get_contents, replace_file, CreateOptions};
++#[cfg(unix)]
+ use proxmox_sys::linux::tty;
+ 
+ use pbs_api_types::{Kdf, KeyInfo, PASSWORD_HINT_SCHEMA};
+@@ -87,7 +89,10 @@ fn create(kdf: Option<Kdf>, path: Option<String>, hint: Option<String>) -> Resul
+     let kdf = kdf.unwrap_or_default();
+ 
+     let mut key = [0u8; 32];
++    #[cfg(unix)]
+     proxmox_sys::linux::fill_with_random_data(&mut key)?;
++    #[cfg(not(unix))]
++    openssl::rand::rand_bytes(&mut key)?;
+ 
+     match kdf {
+         Kdf::None => {
+@@ -105,12 +110,18 @@ fn create(kdf: Option<Kdf>, path: Option<String>, hint: Option<String>) -> Resul
+                 bail!("unable to read passphrase - no tty");
+             }
+ 
+-            let password = tty::read_and_verify_password("Encryption Key Password: ")?;
++            #[cfg(not(unix))]
++            bail!("interactive password input is not yet supported on this platform");
+ 
+-            let mut key_config = KeyConfig::with_key(&key, &password, kdf)?;
+-            key_config.hint = hint;
++            #[cfg(unix)]
++            {
++                let password = tty::read_and_verify_password("Encryption Key Password: ")?;
+ 
+-            key_config.store(&path, false)?;
++                let mut key_config = KeyConfig::with_key(&key, &password, kdf)?;
++                key_config.hint = hint;
++
++                key_config.store(&path, false)?;
++            }
+         }
+     }
+ 
+@@ -162,8 +173,21 @@ async fn import_with_master_key(
+         }
+     };
+ 
++    #[cfg(unix)]
+     let encrypted_key = file_get_contents(encrypted_keyfile)?;
++    #[cfg(not(unix))]
++    let encrypted_key = std::fs::read(encrypted_keyfile)?;
++
++    #[cfg(unix)]
+     let master_key = file_get_contents(master_keyfile)?;
++    #[cfg(not(unix))]
++    let master_key = std::fs::read(master_keyfile)?;
++
++    #[cfg(not(unix))]
++    bail!("interactive password input is not yet supported on this platform");
++
++    #[cfg(unix)]
++    {
+     let password = tty::read_password("Master Key Password: ")?;
+ 
+     let master_key = openssl::pkey::PKey::private_key_from_pem_passphrase(&master_key, &password)
+@@ -187,17 +211,24 @@ async fn import_with_master_key(
+             key_config.store(path, true)?;
+         }
+         Kdf::Scrypt | Kdf::PBKDF2 => {
+-            let password = tty::read_and_verify_password("New Password: ")?;
++            #[cfg(not(unix))]
++            bail!("interactive password input is not yet supported on this platform");
++
++            #[cfg(unix)]
++            {
++                let password = tty::read_and_verify_password("New Password: ")?;
+ 
+-            let mut new_key_config = KeyConfig::with_key(&key, &password, kdf)?;
+-            new_key_config.created = created; // keep original value
+-            new_key_config.hint = hint;
++                let mut new_key_config = KeyConfig::with_key(&key, &password, kdf)?;
++                new_key_config.created = created; // keep original value
++                new_key_config.hint = hint;
+ 
+-            new_key_config.store(path, true)?;
++                new_key_config.store(path, true)?;
++            }
+         }
+     }
+ 
+     Ok(())
++    } // end #[cfg(unix)]
+ }
+ 
+ #[api(
+@@ -256,13 +287,19 @@ fn change_passphrase(
+             key_config.store(&path, true)?;
+         }
+         Kdf::Scrypt | Kdf::PBKDF2 => {
+-            let password = tty::read_and_verify_password("New Password: ")?;
++            #[cfg(not(unix))]
++            bail!("interactive password input is not yet supported on this platform");
++
++            #[cfg(unix)]
++            {
++                let password = tty::read_and_verify_password("New Password: ")?;
+ 
+-            let mut new_key_config = KeyConfig::with_key(&key, &password, kdf)?;
+-            new_key_config.created = created; // keep original value
+-            new_key_config.hint = hint;
++                let mut new_key_config = KeyConfig::with_key(&key, &password, kdf)?;
++                new_key_config.created = created; // keep original value
++                new_key_config.hint = hint;
+ 
+-            new_key_config.store(&path, true)?;
++                new_key_config.store(&path, true)?;
++            }
+         }
+     }
+ 
+@@ -291,7 +328,10 @@ fn show_key(path: Option<String>, param: Value) -> Result<(), Error> {
+             .ok_or_else(|| format_err!("no encryption file provided and no default file found"))?,
+     };
+ 
++    #[cfg(unix)]
+     let config: KeyConfig = serde_json::from_slice(&file_get_contents(&path)?)?;
++    #[cfg(not(unix))]
++    let config: KeyConfig = serde_json::from_slice(&std::fs::read(&path)?)?;
+ 
+     let output_format = get_output_format(&param);
+ 
+@@ -333,7 +373,10 @@ fn show_key(path: Option<String>, param: Value) -> Result<(), Error> {
+ /// The imported key will be used as default master key for future invocations by the same local
+ /// user.
+ fn import_master_pubkey(path: String) -> Result<(), Error> {
++    #[cfg(unix)]
+     let pem_data = file_get_contents(&path)?;
++    #[cfg(not(unix))]
++    let pem_data = std::fs::read(&path)?;
+ 
+     match openssl::pkey::PKey::public_key_from_pem(&pem_data) {
+         Ok(key) => {
+@@ -348,7 +391,10 @@ fn import_master_pubkey(path: String) -> Result<(), Error> {
+ 
+     let target_path = place_default_master_pubkey()?;
+ 
++    #[cfg(unix)]
+     replace_file(&target_path, &pem_data, CreateOptions::new(), true)?;
++    #[cfg(not(unix))]
++    std::fs::write(&target_path, &pem_data)?;
+ 
+     log::info!("Imported public master key to {:?}", target_path);
+ 
+@@ -364,38 +410,44 @@ fn create_master_key() -> Result<(), Error> {
+         bail!("unable to create master key - no tty");
+     }
+ 
+-    let bits = 4096;
+-    log::info!("Generating {}-bit RSA key..", bits);
+-    let rsa = openssl::rsa::Rsa::generate(bits)?;
+-    let public =
+-        openssl::rsa::Rsa::from_public_components(rsa.n().to_owned()?, rsa.e().to_owned()?)?;
+-    let info = RsaPubKeyInfo::try_from(public)?;
+-    log::info!("Modulus: {}", info.modulus);
+-    log::info!("Exponent: {}\n", info.exponent);
+-
+-    let pkey = openssl::pkey::PKey::from_rsa(rsa)?;
+-
+-    let password = String::from_utf8(tty::read_and_verify_password("Master Key Password: ")?)?;
+-
+-    let pub_key: Vec<u8> = pkey.public_key_to_pem()?;
+-    let filename_pub = "master-public.pem";
+-    log::info!("Writing public master key to {}", filename_pub);
+-    replace_file(filename_pub, pub_key.as_slice(), CreateOptions::new(), true)?;
+-
+-    let cipher = openssl::symm::Cipher::aes_256_cbc();
+-    let priv_key: Vec<u8> =
+-        pkey.private_key_to_pem_pkcs8_passphrase(cipher, password.as_bytes())?;
+-
+-    let filename_priv = "master-private.pem";
+-    log::info!("Writing private master key to {}", filename_priv);
+-    replace_file(
+-        filename_priv,
+-        priv_key.as_slice(),
+-        CreateOptions::new(),
+-        true,
+-    )?;
+-
+-    Ok(())
++    #[cfg(not(unix))]
++    bail!("interactive password input is not yet supported on this platform");
++
++    #[cfg(unix)]
++    {
++        let bits = 4096;
++        log::info!("Generating {}-bit RSA key..", bits);
++        let rsa = openssl::rsa::Rsa::generate(bits)?;
++        let public =
++            openssl::rsa::Rsa::from_public_components(rsa.n().to_owned()?, rsa.e().to_owned()?)?;
++        let info = RsaPubKeyInfo::try_from(public)?;
++        log::info!("Modulus: {}", info.modulus);
++        log::info!("Exponent: {}\n", info.exponent);
++
++        let pkey = openssl::pkey::PKey::from_rsa(rsa)?;
++
++        let password = String::from_utf8(tty::read_and_verify_password("Master Key Password: ")?)?;
++
++        let pub_key: Vec<u8> = pkey.public_key_to_pem()?;
++        let filename_pub = "master-public.pem";
++        log::info!("Writing public master key to {}", filename_pub);
++        replace_file(filename_pub, pub_key.as_slice(), CreateOptions::new(), true)?;
++
++        let cipher = openssl::symm::Cipher::aes_256_cbc();
++        let priv_key: Vec<u8> =
++            pkey.private_key_to_pem_pkcs8_passphrase(cipher, password.as_bytes())?;
++
++        let filename_priv = "master-private.pem";
++        log::info!("Writing private master key to {}", filename_priv);
++        replace_file(
++            filename_priv,
++            priv_key.as_slice(),
++            CreateOptions::new(),
++            true,
++        )?;
++
++        Ok(())
++    }
+ }
+ 
+ #[api(
+@@ -424,7 +476,10 @@ fn show_master_pubkey(path: Option<String>, param: Value) -> Result<(), Error> {
+ 
+     let output_format = get_output_format(&param);
+ 
++    #[cfg(unix)]
+     let pem_data = file_get_contents(path.clone())?;
++    #[cfg(not(unix))]
++    let pem_data = std::fs::read(path.clone())?;
+     let rsa = openssl::rsa::Rsa::public_key_from_pem(&pem_data)?;
+ 
+     let mut info = RsaPubKeyInfo::try_from(rsa)?;
+@@ -480,7 +535,10 @@ fn paper_key(
+             .ok_or_else(|| format_err!("no encryption file provided and no default file found"))?,
+     };
+ 
++    #[cfg(unix)]
+     let data = file_get_contents(path)?;
++    #[cfg(not(unix))]
++    let data = std::fs::read(path)?;
+     let data = String::from_utf8(data)?;
+ 
+     generate_paper_key(std::io::stdout(), &data, subject, output_format)
+diff --git a/proxmox-backup-client/src/main.rs b/proxmox-backup-client/src/main.rs
+index 4453c775..694c4516 100644
+--- a/proxmox-backup-client/src/main.rs
++++ b/proxmox-backup-client/src/main.rs
+@@ -11,6 +11,7 @@ use serde::Deserialize;
+ use serde_json::{json, Value};
+ use tokio::sync::mpsc;
+ use tokio_stream::wrappers::ReceiverStream;
++#[cfg(unix)]
+ use xdg::BaseDirectories;
+ 
+ use pathpatterns::{MatchEntry, MatchType, PatternFlag};
+@@ -19,7 +20,10 @@ use proxmox_human_byte::HumanByte;
+ use proxmox_io::StdChannelWriter;
+ use proxmox_router::{cli::*, ApiMethod, RpcEnvironment};
+ use proxmox_schema::api;
+-use proxmox_sys::fs::{file_get_json, image_size, replace_file, CreateOptions};
++#[cfg(unix)]
++use proxmox_sys::fs::{image_size, replace_file, CreateOptions};
++#[cfg(unix)]
++use proxmox_sys::fs::file_get_json;
+ use proxmox_time::{epoch_i64, strftime_local};
+ use pxar::accessor::{MaybeReady, ReadAt, ReadAtOperation};
+ 
+@@ -29,6 +33,7 @@ use pbs_api_types::{
+     StorageStatus, BACKUP_ID_SCHEMA, BACKUP_NAMESPACE_SCHEMA, BACKUP_TIME_SCHEMA,
+     BACKUP_TYPE_SCHEMA, TRAFFIC_CONTROL_BURST_SCHEMA, TRAFFIC_CONTROL_RATE_SCHEMA,
+ };
++#[cfg(unix)]
+ use pbs_client::catalog_shell::Shell;
+ use pbs_client::pxar::ErrorHandler as PxarErrorHandler;
+ use pbs_client::tools::{
+@@ -43,14 +48,20 @@ use pbs_client::tools::{
+     CHUNK_SIZE_SCHEMA, REPO_URL_SCHEMA,
+ };
+ use pbs_client::{
+-    delete_ticket_info, parse_backup_specification, view_task_result, BackupReader,
++    parse_backup_specification, view_task_result, BackupReader,
+     BackupRepository, BackupSpecificationType, BackupStats, BackupWriter, ChunkStream,
+-    FixedChunkStream, HttpClient, PxarBackupStream, RemoteChunkReader, UploadOptions,
++    FixedChunkStream, HttpClient, RemoteChunkReader, UploadOptions,
+     BACKUP_SOURCE_SCHEMA,
+ };
+-use pbs_datastore::catalog::{BackupCatalogWriter, CatalogReader, CatalogWriter};
++use pbs_client::PxarBackupStream;
++#[cfg(windows)]
++use pbs_client::vss::VssSnapshot;
++use pbs_datastore::catalog::{BackupCatalogWriter, CatalogWriter};
++#[cfg(unix)]
++use pbs_datastore::catalog::CatalogReader;
++#[cfg(unix)]
+ use pbs_datastore::chunk_store::verify_chunk_size;
+-use pbs_datastore::dynamic_index::{BufferedDynamicReader, DynamicIndexReader};
++use pbs_datastore::dynamic_index::BufferedDynamicReader;
+ use pbs_datastore::fixed_index::FixedIndexReader;
+ use pbs_datastore::index::IndexFile;
+ use pbs_datastore::manifest::{
+@@ -64,17 +75,22 @@ use pbs_tools::json;
+ 
+ mod benchmark;
+ pub use benchmark::*;
++#[cfg(unix)]
+ mod mount;
++#[cfg(unix)]
+ pub use mount::*;
+ mod task;
+ pub use task::*;
++#[cfg(unix)]
+ mod catalog;
++#[cfg(unix)]
+ pub use catalog::*;
+ mod snapshot;
+ pub use snapshot::*;
+ pub mod key;
+ pub mod namespace;
+ 
++#[cfg(unix)]
+ fn record_repository(repo: &BackupRepository) {
+     let base = match BaseDirectories::with_prefix("proxmox-backup") {
+         Ok(v) => v,
+@@ -130,6 +146,11 @@ fn record_repository(repo: &BackupRepository) {
+     );
+ }
+ 
++#[cfg(not(unix))]
++fn record_repository(_repo: &BackupRepository) {
++    // Repository recording not yet implemented on non-Unix platforms
++}
++
+ async fn api_datastore_list_snapshots(
+     client: &HttpClient,
+     store: &str,
+@@ -426,7 +447,10 @@ async fn api_login(param: Value) -> Result<Value, Error> {
+ fn api_logout(param: Value) -> Result<Value, Error> {
+     let repo = extract_repository_from_value(&param)?;
+ 
+-    delete_ticket_info("proxmox-backup", repo.host(), repo.user())?;
++    #[cfg(unix)]
++    pbs_client::delete_ticket_info("proxmox-backup", repo.host(), repo.user())?;
++    #[cfg(not(unix))]
++    log::warn!("ticket deletion not supported on this platform");
+ 
+     Ok(Value::Null)
+ }
+@@ -657,7 +681,6 @@ fn spawn_catalog_upload(
+                type: Integer,
+                description: "Max number of entries to hold in memory.",
+                optional: true,
+-               default: pbs_client::pxar::ENCODER_MAX_ENTRIES as isize,
+            },
+            "dry-run": {
+                type: Boolean,
+@@ -693,7 +716,16 @@ async fn create_backup(
+     let chunk_size_opt = param["chunk-size"].as_u64().map(|v| (v * 1024) as usize);
+ 
+     if let Some(size) = chunk_size_opt {
++        #[cfg(unix)]
+         verify_chunk_size(size)?;
++        #[cfg(not(unix))]
++        {
++            let _ = size;
++            // chunk size verification not available on Windows, basic range check
++            if size < 64 * 1024 || size > 16 * 1024 * 1024 {
++                bail!("chunk size must be between 64KB and 16MB");
++            }
++        }
+     }
+ 
+     let rate = match param["rate"].as_str() {
+@@ -711,7 +743,16 @@ async fn create_backup(
+ 
+     let backup_id = param["backup-id"]
+         .as_str()
+-        .unwrap_or_else(|| proxmox_sys::nodename());
++        .unwrap_or_else(|| {
++            #[cfg(unix)]
++            { proxmox_sys::nodename() }
++            #[cfg(not(unix))]
++            {
++                std::env::var("COMPUTERNAME")
++                    .unwrap_or_else(|_| "localhost".to_string())
++                    .leak()
++            }
++        });
+ 
+     let backup_ns = optional_ns_param(&param)?;
+ 
+@@ -748,14 +789,19 @@ async fn create_backup(
+             bail!("option 'all-file-systems' conflicts with option 'include-dev'");
+         }
+ 
+-        let mut set = HashSet::new();
+-        for path in include_dev {
+-            let path = path.as_str().unwrap();
+-            let stat = nix::sys::stat::stat(path)
+-                .map_err(|err| format_err!("fstat {:?} failed - {}", path, err))?;
+-            set.insert(stat.st_dev);
++        #[cfg(unix)]
++        {
++            let mut set = HashSet::new();
++            for path in include_dev {
++                let path = path.as_str().unwrap();
++                let stat = nix::sys::stat::stat(path)
++                    .map_err(|err| format_err!("fstat {:?} failed - {}", path, err))?;
++                set.insert(stat.st_dev);
++            }
++            devices = Some(set);
+         }
+-        devices = Some(set);
++        #[cfg(not(unix))]
++        bail!("option 'include-dev' is not supported on this platform");
+     }
+ 
+     let mut upload_list = vec![];
+@@ -771,6 +817,7 @@ async fn create_backup(
+         }
+         target_set.insert(target.to_string());
+ 
++        #[cfg(unix)]
+         use std::os::unix::fs::FileTypeExt;
+ 
+         let metadata = std::fs::metadata(filename)
+@@ -791,11 +838,20 @@ async fn create_backup(
+                 ));
+             }
+             BackupSpecificationType::IMAGE => {
+-                if !(file_type.is_file() || file_type.is_block_device()) {
++                #[cfg(unix)]
++                let is_valid = file_type.is_file() || file_type.is_block_device();
++                #[cfg(not(unix))]
++                let is_valid = file_type.is_file();
++                if !is_valid {
+                     bail!("got unexpected file type (expected file or block device)");
+                 }
+ 
++                #[cfg(unix)]
+                 let size = image_size(&PathBuf::from(filename))?;
++                #[cfg(not(unix))]
++                let size = std::fs::metadata(filename)
++                    .map_err(|err| format_err!("unable to get file size for '{}' - {}", filename, err))?
++                    .len();
+ 
+                 if size == 0 {
+                     bail!("got zero-sized file '{}'", filename);
+@@ -838,6 +894,88 @@ async fn create_backup(
+ 
+     let backup_time = backup_time_opt.unwrap_or_else(epoch_i64);
+ 
++    // On Windows, create VSS snapshots for volumes involved in the backup.
++    // This allows backing up files that are currently in use.
++    // The snapshots are held in a Vec and cleaned up automatically via Drop
++    // when they go out of scope at the end of this function.
++    #[cfg(windows)]
++    let mut vss_snapshots: Vec<VssSnapshot> = Vec::new();
++    #[cfg(windows)]
++    let mut vss_path_map: std::collections::HashMap<String, String> = std::collections::HashMap::new();
++
++    #[cfg(windows)]
++    {
++        let mut vss_volumes: HashSet<String> = HashSet::new();
++
++        // Collect unique volumes from all backup sources
++        for (_backup_type, filename, _target, _ext, _size) in &upload_list {
++            let path = PathBuf::from(filename);
++            if let Ok(canonical) = std::fs::canonicalize(&path) {
++                let path_str = canonical.to_string_lossy().to_string();
++                // Extract volume (e.g., "C:\") from the path
++                let vol = if let Some(rest) = path_str.strip_prefix("\\\\?\\") {
++                    if rest.len() >= 2 && rest.as_bytes()[1] == b':' {
++                        Some(format!("{}\\", &rest[..2]))
++                    } else {
++                        None
++                    }
++                } else if path_str.len() >= 2 && path_str.as_bytes()[1] == b':' {
++                    Some(format!("{}\\", &path_str[..2]))
++                } else {
++                    None
++                };
++                if let Some(vol) = vol {
++                    vss_volumes.insert(vol);
++                }
++            }
++        }
++
++        // Create a VSS snapshot for each volume
++        for vol in &vss_volumes {
++            match VssSnapshot::create(Path::new(vol)) {
++                Ok(snapshot) => {
++                    log::info!(
++                        "VSS snapshot ready for volume {}: {}",
++                        vol,
++                        snapshot.device_path()
++                    );
++                    vss_snapshots.push(snapshot);
++                }
++                Err(err) => {
++                    log::warn!(
++                        "failed to create VSS snapshot for volume {}: {} (continuing without VSS)",
++                        vol,
++                        err
++                    );
++                }
++            }
++        }
++
++        // Build a mapping from original paths to shadow copy paths
++        for (_backup_type, filename, _target, _ext, _size) in &upload_list {
++            let path = PathBuf::from(filename);
++            if let Ok(canonical) = std::fs::canonicalize(&path) {
++                for snap in &vss_snapshots {
++                    if let Ok(shadow) = snap.shadow_path(&canonical) {
++                        // Only use the shadow path if it actually exists
++                        if shadow.exists() {
++                            vss_path_map.insert(
++                                filename.clone(),
++                                shadow.to_string_lossy().to_string(),
++                            );
++                            log::info!(
++                                "VSS: {} -> {}",
++                                filename,
++                                shadow.display()
++                            );
++                            break;
++                        }
++                    }
++                }
++            }
++        }
++    }
++
+     let http_client = connect_rate_limited(&repo, rate_limit)?;
+     record_repository(&repo);
+ 
+@@ -848,7 +986,15 @@ async fn create_backup(
+         log::info!("Starting backup: [{backup_ns}]:{snapshot}");
+     }
+ 
+-    log::info!("Client name: {}", proxmox_sys::nodename());
++    log::info!("Client name: {}", {
++        #[cfg(unix)]
++        { proxmox_sys::nodename() }
++        #[cfg(not(unix))]
++        {
++            std::env::var("COMPUTERNAME")
++                .unwrap_or_else(|_| "localhost".to_string())
++        }
++    });
+ 
+     let start_time = std::time::Instant::now();
+ 
+@@ -950,6 +1096,11 @@ async fn create_backup(
+ 
+     for (backup_type, filename, target_base, extension, size) in upload_list {
+         let target = format!("{target_base}.{extension}");
++
++        // On Windows, use the VSS shadow copy path if available
++        #[cfg(windows)]
++        let filename = vss_path_map.get(&filename).cloned().unwrap_or(filename);
++
+         match (backup_type, dry_run) {
+             // dry-run
+             (BackupSpecificationType::CONFIG, true) => log_file("config file", &filename, &target),
+@@ -1099,6 +1250,16 @@ async fn create_backup(
+ 
+     client.finish().await?;
+ 
++    // On Windows, explicitly drop VSS snapshots before reporting completion
++    #[cfg(windows)]
++    {
++        let snapshot_count = vss_snapshots.len();
++        drop(vss_snapshots);
++        if snapshot_count > 0 {
++            log::info!("cleaned up {} VSS snapshot(s)", snapshot_count);
++        }
++    }
++
+     let end_time = std::time::Instant::now();
+     let elapsed = end_time.duration_since(start_time);
+     log::info!("Duration: {:.2}s", elapsed.as_secs_f64());
+@@ -1355,7 +1516,10 @@ async fn restore(
+ 
+     if archive_name == MANIFEST_BLOB_NAME {
+         if let Some(target) = target {
++            #[cfg(unix)]
+             replace_file(target, &backup_index_data, CreateOptions::new(), false)?;
++            #[cfg(not(unix))]
++            std::fs::write(target, &backup_index_data)?;
+         } else {
+             let stdout = std::io::stdout();
+             let mut writer = stdout.lock();
+@@ -1458,7 +1622,7 @@ async fn restore(
+ 
+         if let Some(target) = target {
+             pbs_client::pxar::extract_archive(
+-                pxar::decoder::Decoder::from_std(reader)?,
++                pxar::decoder::Decoder::from_std(pxar::PxarVariant::Unified(reader))?,
+                 Path::new(target),
+                 feature_flags,
+                 |path| {
+@@ -1468,11 +1632,8 @@ async fn restore(
+             )
+             .map_err(|err| format_err!("error extracting archive - {:#}", err))?;
+         } else {
+-            let mut writer = std::fs::OpenOptions::new()
+-                .write(true)
+-                .open("/dev/stdout")
+-                .map_err(|err| format_err!("unable to open /dev/stdout - {}", err))?;
+-
++            let stdout = std::io::stdout();
++            let mut writer = stdout.lock();
+             std::io::copy(&mut reader, &mut writer)
+                 .map_err(|err| format_err!("unable to pipe data - {}", err))?;
+         }
+@@ -1481,18 +1642,15 @@ async fn restore(
+             .download_fixed_index(&manifest, &archive_name)
+             .await?;
+ 
+-        let mut writer = if let Some(target) = target {
+-            std::fs::OpenOptions::new()
++        let mut writer: Box<dyn Write + Send> = if let Some(target) = target {
++            Box::new(std::fs::OpenOptions::new()
+                 .write(true)
+                 .create(true)
+                 .create_new(true)
+                 .open(target)
+-                .map_err(|err| format_err!("unable to create target file {:?} - {}", target, err))?
++                .map_err(|err| format_err!("unable to create target file {:?} - {}", target, err))?)
+         } else {
+-            std::fs::OpenOptions::new()
+-                .write(true)
+-                .open("/dev/stdout")
+-                .map_err(|err| format_err!("unable to open /dev/stdout - {}", err))?
++            Box::new(std::io::stdout())
+         };
+ 
+         dump_image(
+@@ -1787,15 +1945,20 @@ fn main() {
+         .insert("snapshot", snapshot_mgtm_cli())
+         .insert("status", status_cmd_def)
+         .insert("key", key::cli())
+-        .insert("mount", mount_cmd_def())
+-        .insert("map", map_cmd_def())
+-        .insert("unmap", unmap_cmd_def())
+-        .insert("catalog", catalog_mgmt_cli())
+         .insert("task", task_mgmt_cli())
+         .insert("version", version_cmd_def)
+         .insert("benchmark", benchmark_cmd_def)
+         .insert("change-owner", change_owner_cmd_def)
+-        .insert("namespace", namespace::cli_map())
++        .insert("namespace", namespace::cli_map());
++
++    #[cfg(unix)]
++    let cmd_def = cmd_def
++        .insert("mount", mount_cmd_def())
++        .insert("map", map_cmd_def())
++        .insert("unmap", unmap_cmd_def())
++        .insert("catalog", catalog_mgmt_cli());
++
++    let cmd_def = cmd_def
+         .alias(&["files"], &["snapshot", "files"])
+         .alias(&["forget"], &["snapshot", "forget"])
+         .alias(&["upload-log"], &["snapshot", "upload-log"])
+diff --git a/proxmox-backup-client/src/snapshot.rs b/proxmox-backup-client/src/snapshot.rs
+index f195c23b..d9b4c00a 100644
+--- a/proxmox-backup-client/src/snapshot.rs
++++ b/proxmox-backup-client/src/snapshot.rs
+@@ -5,6 +5,7 @@ use serde_json::{json, Value};
+ 
+ use proxmox_router::cli::*;
+ use proxmox_schema::api;
++#[cfg(unix)]
+ use proxmox_sys::fs::file_get_contents;
+ 
+ use pbs_api_types::{BackupGroup, BackupNamespace, CryptMode, SnapshotListItem};
+@@ -253,7 +254,10 @@ async fn upload_log(param: Value) -> Result<Value, Error> {
+         }
+     };
+ 
++    #[cfg(unix)]
+     let data = file_get_contents(logfile)?;
++    #[cfg(not(unix))]
++    let data = std::fs::read(logfile)?;
+ 
+     // fixme: howto sign log?
+     let blob = match crypto.mode {
+@@ -271,7 +275,7 @@ async fn upload_log(param: Value) -> Result<Value, Error> {
+     );
+ 
+     let args = snapshot_args(&backup_ns, &snapshot)?;
+-    let body = hyper::Body::from(raw_data);
++    let body = proxmox_http::Body::from(raw_data);
+ 
+     client
+         .upload("application/octet-stream", body, &path, Some(args))

@@ -167,13 +167,11 @@ macro_rules! PROXMOX_BACKUP_READER_PROTOCOL_ID_V1 {
     };
 }
 
-pub mod backup_info;
 pub mod cached_chunk_reader;
 pub mod catalog;
 pub mod checksum_reader;
 pub mod checksum_writer;
 pub mod chunk_stat;
-pub mod chunk_store;
 pub mod chunker;
 pub mod crypt_reader;
 pub mod crypt_writer;
@@ -184,18 +182,13 @@ pub mod file_formats;
 pub mod index;
 pub mod manifest;
 pub mod paperkey;
+#[cfg(unix)]
 pub mod prune;
 pub mod read_chunk;
 pub mod store_progress;
-pub mod task_tracking;
 
-pub mod dynamic_index;
-pub mod fixed_index;
-
-pub use backup_info::{BackupDir, BackupGroup, BackupInfo};
 pub use checksum_reader::ChecksumReader;
 pub use checksum_writer::ChecksumWriter;
-pub use chunk_store::ChunkStore;
 pub use chunker::Chunker;
 pub use crypt_reader::CryptReader;
 pub use crypt_writer::CryptWriter;
@@ -205,16 +198,40 @@ pub use data_blob_writer::DataBlobWriter;
 pub use manifest::BackupManifest;
 pub use store_progress::StoreProgress;
 
+// Unix-only modules that depend on nix/libc/mmap/fd operations
+#[cfg(unix)]
+pub mod backup_info;
+#[cfg(unix)]
+pub mod chunk_store;
+#[cfg(unix)]
+pub mod task_tracking;
+// Reader parts are cross-platform, Writer parts are unix-only (via cfg within)
+pub mod dynamic_index;
+pub mod fixed_index;
+
+#[cfg(unix)]
+pub use backup_info::{BackupDir, BackupGroup, BackupInfo};
+#[cfg(unix)]
+pub use chunk_store::ChunkStore;
+
+#[cfg(unix)]
 mod datastore;
+#[cfg(unix)]
 pub use datastore::{check_backup_owner, DataStore};
 
+#[cfg(unix)]
 mod hierarchy;
+#[cfg(unix)]
 pub use hierarchy::{
     ListGroups, ListGroupsType, ListNamespaces, ListNamespacesRecursive, ListSnapshots,
 };
 
+#[cfg(unix)]
 mod snapshot_reader;
+#[cfg(unix)]
 pub use snapshot_reader::SnapshotReader;
 
+#[cfg(unix)]
 mod local_chunk_reader;
+#[cfg(unix)]
 pub use local_chunk_reader::LocalChunkReader;

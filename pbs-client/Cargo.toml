@@ -14,10 +14,10 @@ h2.workspace = true
 hex.workspace = true
 http.workspace = true
 hyper.workspace = true
+hyper-util.workspace = true
+http-body-util.workspace = true
 lazy_static.workspace = true
-libc.workspace = true
 log.workspace = true
-nix.workspace = true
 openssl.workspace = true
 percent-encoding.workspace = true
 pin-project-lite.workspace = true
@@ -29,20 +29,18 @@ tar.workspace = true
 tokio = { workspace = true, features = [ "fs", "signal" ] }
 tokio-stream.workspace = true
 tower-service.workspace = true
-xdg.workspace = true
 
 pathpatterns.workspace = true
 
 proxmox-async.workspace = true
 proxmox-auth-api.workspace = true
 proxmox-compression.workspace = true
-proxmox-http = { workspace = true, features = [ "rate-limiter" ] }
+proxmox-http = { workspace = true, features = [ "rate-limited-stream" ] }
 proxmox-human-byte.workspace = true
 proxmox-io = { workspace = true, features = [ "tokio" ] }
 proxmox-lang.workspace = true
 proxmox-router = { workspace = true, features = [ "cli", "server" ] }
 proxmox-schema.workspace = true
-proxmox-sys.workspace = true
 proxmox-time.workspace = true
 
 pxar.workspace = true
@@ -51,3 +49,12 @@ pbs-api-types.workspace = true
 pbs-buildcfg.workspace = true
 pbs-datastore.workspace = true
 pbs-tools.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+nix.workspace = true
+xdg.workspace = true
+proxmox-sys.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+filetime = "0.2"

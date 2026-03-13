@@ -1,0 +1,114 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index 74c6991c..cf7cfeba 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -53,40 +53,40 @@ path = "src/lib.rs"
+ 
+ [workspace.dependencies]
+ # proxmox workspace
+-proxmox-apt = "0.10.5"
+-proxmox-async = "0.4"
+-proxmox-auth-api = "0.4"
+-proxmox-borrow = "1"
+-proxmox-compression = "0.2"
+-proxmox-fuse = "0.1.3"
+-proxmox-http = { version = "0.9.0", features = [ "client", "http-helpers", "websocket" ] } # see below
+-proxmox-human-byte = "0.1"
+-proxmox-io = "1.0.1" # tools and client use "tokio" feature
+-proxmox-lang = "1.1"
+-proxmox-ldap = "0.2.1"
+-proxmox-metrics = "0.3.1"
+-proxmox-notify = "0.4"
+-proxmox-openid = "0.10.0"
+-proxmox-rest-server = { version = "0.5.1", features = [ "templates" ] }
++proxmox-apt = { git = "https://git.proxmox.com/git/proxmox.git" }
++proxmox-async = { git = "https://git.proxmox.com/git/proxmox.git" }
++proxmox-auth-api = { git = "https://git.proxmox.com/git/proxmox.git" }
++proxmox-borrow = { git = "https://git.proxmox.com/git/proxmox.git" }
++proxmox-compression = { path = "proxmox-compression-local" }
++proxmox-fuse = { path = "/tmp/proxmox-fuse-stub" }
++proxmox-http = { path = "proxmox-http-local", features = [ "client", "http-helpers", "websocket" ] }
++proxmox-human-byte = { git = "https://git.proxmox.com/git/proxmox.git" }
++proxmox-io = { git = "https://git.proxmox.com/git/proxmox.git" } # tools and client use "tokio" feature
++proxmox-lang = { git = "https://git.proxmox.com/git/proxmox.git" }
++proxmox-ldap = { git = "https://git.proxmox.com/git/proxmox.git" }
++proxmox-metrics = { git = "https://git.proxmox.com/git/proxmox.git" }
++proxmox-notify = { path = "proxmox-notify-local" }
++proxmox-openid = { git = "https://git.proxmox.com/git/proxmox.git" }
++proxmox-rest-server = { git = "https://git.proxmox.com/git/proxmox.git" , features = [ "templates" ] }
+ # some use "cli", some use "cli" and "server", pbs-config uses nothing
+-proxmox-router = { version = "2.0.0", default_features = false }
+-proxmox-rrd = { version = "0.1" }
++proxmox-router = { path = "proxmox-router-local", default_features = false }
++proxmox-rrd = { git = "https://git.proxmox.com/git/proxmox.git" }
+ # everything but pbs-config and pbs-client use "api-macro"
+-proxmox-schema = "3"
+-proxmox-section-config = "2"
+-proxmox-serde = "0.1.1"
+-proxmox-shared-memory = "0.3.0"
+-proxmox-sortable-macro = "0.1.2"
+-proxmox-subscription = { version = "0.4.2", features = [ "api-types" ] }
+-proxmox-sys = "0.5.4"
+-proxmox-tfa = { version = "4.0.4", features = [ "api", "api-types" ] }
+-proxmox-time = "1.1.6"
+-proxmox-uuid = "1"
++proxmox-schema = { git = "https://git.proxmox.com/git/proxmox.git" }
++proxmox-section-config = { git = "https://git.proxmox.com/git/proxmox.git" }
++proxmox-serde = { git = "https://git.proxmox.com/git/proxmox.git" }
++proxmox-shared-memory = { path = "proxmox-shared-memory-local" }
++proxmox-sortable-macro = { git = "https://git.proxmox.com/git/proxmox.git" }
++proxmox-subscription = { git = "https://git.proxmox.com/git/proxmox.git" , features = [ "api-types" ] }
++proxmox-sys = { path = "proxmox-sys-local" }
++proxmox-tfa = { git = "https://git.proxmox.com/git/proxmox.git" , features = [ "api", "api-types" ] }
++proxmox-time = { path = "proxmox-time-local" }
++proxmox-uuid = { git = "https://git.proxmox.com/git/proxmox.git" }
+ 
+ # other proxmox crates
+-pathpatterns = "0.3"
+-proxmox-acme = "0.5"
+-pxar = "0.10.2"
++pathpatterns = { path = "pathpatterns-local" }
++proxmox-acme = { git = "https://git.proxmox.com/git/proxmox.git" }
++pxar = { path = "pxar-local" }
+ 
+ # PBS workspace
+ pbs-api-types = { path = "pbs-api-types" }
+@@ -116,11 +116,13 @@ env_logger = "0.10"
+ flate2 = "1.0"
+ foreign-types = "0.3"
+ futures = "0.3"
+-h2 = { version = "0.3", features = [ "stream" ] }
++h2 = { version = "0.4", features = [ "stream" ] }
+ handlebars = "3.0"
+ hex = "0.4.3"
+-http = "0.2"
+-hyper = { version = "0.14", features = [ "full" ] }
++http = "1"
++http-body-util = "0.1"
++hyper = { version = "1", features = [ "full" ] }
++hyper-util = { version = "0.1.12", features = [ "client", "client-legacy", "http1", "http2", "tokio" ] }
+ lazy_static = "1.4"
+ libc = "0.2"
+ log = "0.4.17"
+@@ -275,6 +277,21 @@ proxmox-rrd.workspace = true
+ #proxmox-time = { path = "../proxmox/proxmox-time" }
+ #proxmox-uuid = { path = "../proxmox/proxmox-uuid" }
+ 
++[patch."https://git.proxmox.com/git/proxmox.git"]
++proxmox-time = { path = "proxmox-time-local" }
++proxmox-sys = { path = "proxmox-sys-local" }
++proxmox-compression = { path = "proxmox-compression-local" }
++proxmox-shared-memory = { path = "proxmox-shared-memory-local" }
++proxmox-http = { path = "proxmox-http-local" }
++proxmox-router = { path = "proxmox-router-local" }
++proxmox-notify = { path = "proxmox-notify-local" }
++
++[patch."https://git.proxmox.com/git/pathpatterns.git"]
++pathpatterns = { path = "pathpatterns-local" }
++
++[patch."https://git.proxmox.com/git/pxar.git"]
++pxar = { path = "pxar-local" }
++
+ #proxmox-acme = { path = "../proxmox/proxmox-acme" }
+ #pathpatterns = {path = "../pathpatterns" }
+ #pxar = { path = "../pxar" }

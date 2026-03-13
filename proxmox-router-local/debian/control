@@ -1,0 +1,155 @@
+Source: rust-proxmox-router
+Section: rust
+Priority: optional
+Build-Depends: debhelper-compat (= 13),
+ dh-sequence-cargo
+Build-Depends-Arch: cargo:native <!nocheck>,
+ rustc:native (>= 1.82) <!nocheck>,
+ libstd-rust-dev <!nocheck>,
+ librust-anyhow-1+default-dev <!nocheck>,
+ librust-bytes-1+default-dev <!nocheck>,
+ librust-env-logger-0.11+default-dev <!nocheck>,
+ librust-futures-0.3+default-dev <!nocheck>,
+ librust-http-1+default-dev <!nocheck>,
+ librust-hyper-1+default-dev <!nocheck>,
+ librust-hyper-1+full-dev <!nocheck>,
+ librust-libc-0.2+default-dev (>= 0.2.107-~~) <!nocheck>,
+ librust-nix-0.29+default-dev <!nocheck>,
+ librust-nix-0.29+dir-dev <!nocheck>,
+ librust-percent-encoding-2+default-dev (>= 2.1-~~) <!nocheck>,
+ librust-proxmox-async-0.5+default-dev <!nocheck>,
+ librust-proxmox-http-1+body-dev (>= 1.0.5-~~) <!nocheck>,
+ librust-proxmox-http-1+default-dev (>= 1.0.5-~~) <!nocheck>,
+ librust-proxmox-http-error-1+default-dev <!nocheck>,
+ librust-proxmox-schema-5+default-dev (>= 5.0.1-~~) <!nocheck>,
+ librust-rustyline-14+default-dev <!nocheck>,
+ librust-serde-1+default-dev <!nocheck>,
+ librust-serde-1+derive-dev <!nocheck>,
+ librust-serde-json-1+default-dev <!nocheck>,
+ librust-serde-plain-1+default-dev <!nocheck>,
+ librust-unicode-width-0.2+default-dev <!nocheck>
+Maintainer: Proxmox Support Team <support@proxmox.com>
+Standards-Version: 4.7.2
+Vcs-Git: git://git.proxmox.com/git/proxmox.git
+Vcs-Browser: https://git.proxmox.com/?p=proxmox.git
+Homepage: https://proxmox.com
+X-Cargo-Crate: proxmox-router
+
+Package: librust-proxmox-router-dev
+Architecture: any
+Multi-Arch: same
+Depends:
+ ${misc:Depends},
+ librust-anyhow-1+default-dev,
+ librust-futures-0.3+default-dev,
+ librust-nix-0.29+default-dev,
+ librust-nix-0.29+dir-dev,
+ librust-percent-encoding-2+default-dev (>= 2.1-~~),
+ librust-proxmox-async-0.5+default-dev,
+ librust-proxmox-http-error-1+default-dev,
+ librust-proxmox-schema-5+default-dev (>= 5.0.1-~~),
+ librust-serde-1+default-dev,
+ librust-serde-1+derive-dev,
+ librust-serde-json-1+default-dev,
+ librust-serde-plain-1+default-dev,
+ librust-unicode-width-0.2+default-dev
+Recommends:
+ librust-proxmox-router+default-dev (= ${binary:Version})
+Suggests:
+ librust-proxmox-router+cli-dev (= ${binary:Version}),
+ librust-proxmox-router+server-dev (= ${binary:Version}),
+ librust-proxmox-router+stream-dev (= ${binary:Version}),
+ librust-proxmox-router+test-harness-dev (= ${binary:Version})
+Provides:
+ librust-proxmox-router-3-dev (= ${binary:Version}),
+ librust-proxmox-router-3.2-dev (= ${binary:Version}),
+ librust-proxmox-router-3.2.4-dev (= ${binary:Version})
+Description: Proxmox API Router and CLI utilities - Rust source code
+ Source code for Debianized Rust crate "proxmox-router"
+
+Package: librust-proxmox-router+cli-dev
+Architecture: any
+Multi-Arch: same
+Depends:
+ ${misc:Depends},
+ librust-proxmox-router-dev (= ${binary:Version}),
+ librust-proxmox-router+stream-dev (= ${binary:Version}),
+ librust-env-logger-0.11+default-dev,
+ librust-libc-0.2+default-dev (>= 0.2.107-~~),
+ librust-rustyline-14+default-dev
+Provides:
+ librust-proxmox-router-3+cli-dev (= ${binary:Version}),
+ librust-proxmox-router-3.2+cli-dev (= ${binary:Version}),
+ librust-proxmox-router-3.2.4+cli-dev (= ${binary:Version})
+Description: Proxmox API Router and CLI utilities - feature "cli"
+ This metapackage enables feature "cli" for the Rust proxmox-router crate, by
+ pulling in any additional dependencies needed by that feature.
+
+Package: librust-proxmox-router+default-dev
+Architecture: any
+Multi-Arch: same
+Depends:
+ ${misc:Depends},
+ librust-proxmox-router-dev (= ${binary:Version}),
+ librust-proxmox-router+cli-dev (= ${binary:Version}),
+ librust-proxmox-router+server-dev (= ${binary:Version})
+Provides:
+ librust-proxmox-router-3+default-dev (= ${binary:Version}),
+ librust-proxmox-router-3.2+default-dev (= ${binary:Version}),
+ librust-proxmox-router-3.2.4+default-dev (= ${binary:Version})
+Description: Proxmox API Router and CLI utilities - feature "default"
+ This metapackage enables feature "default" for the Rust proxmox-router crate,
+ by pulling in any additional dependencies needed by that feature.
+
+Package: librust-proxmox-router+server-dev
+Architecture: any
+Multi-Arch: same
+Depends:
+ ${misc:Depends},
+ librust-proxmox-router-dev (= ${binary:Version}),
+ librust-http-1+default-dev,
+ librust-hyper-1+default-dev,
+ librust-hyper-1+full-dev,
+ librust-proxmox-http-1+body-dev (>= 1.0.5-~~),
+ librust-proxmox-http-1+default-dev (>= 1.0.5-~~)
+Provides:
+ librust-proxmox-router-3+server-dev (= ${binary:Version}),
+ librust-proxmox-router-3.2+server-dev (= ${binary:Version}),
+ librust-proxmox-router-3.2.4+server-dev (= ${binary:Version})
+Description: Proxmox API Router and CLI utilities - feature "server"
+ This metapackage enables feature "server" for the Rust proxmox-router crate, by
+ pulling in any additional dependencies needed by that feature.
+
+Package: librust-proxmox-router+stream-dev
+Architecture: any
+Multi-Arch: same
+Depends:
+ ${misc:Depends},
+ librust-proxmox-router-dev (= ${binary:Version}),
+ librust-bytes-1+default-dev,
+ librust-hyper-1+default-dev,
+ librust-hyper-1+full-dev,
+ librust-proxmox-http-1+body-dev (>= 1.0.5-~~),
+ librust-proxmox-http-1+default-dev (>= 1.0.5-~~)
+Provides:
+ librust-proxmox-router-3+stream-dev (= ${binary:Version}),
+ librust-proxmox-router-3.2+stream-dev (= ${binary:Version}),
+ librust-proxmox-router-3.2.4+stream-dev (= ${binary:Version})
+Description: Proxmox API Router and CLI utilities - feature "stream"
+ This metapackage enables feature "stream" for the Rust proxmox-router crate, by
+ pulling in any additional dependencies needed by that feature.
+
+Package: librust-proxmox-router+test-harness-dev
+Architecture: any
+Multi-Arch: same
+Depends:
+ ${misc:Depends},
+ librust-proxmox-router-dev (= ${binary:Version}),
+ librust-proxmox-schema-5+test-harness-dev (>= 5.0.1-~~)
+Provides:
+ librust-proxmox-router-3+test-harness-dev (= ${binary:Version}),
+ librust-proxmox-router-3.2+test-harness-dev (= ${binary:Version}),
+ librust-proxmox-router-3.2.4+test-harness-dev (= ${binary:Version})
+Description: Proxmox API Router and CLI utilities - feature "test-harness"
+ This metapackage enables feature "test-harness" for the Rust proxmox-router
+ crate, by pulling in any additional dependencies needed by that feature.

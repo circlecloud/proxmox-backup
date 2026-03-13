@@ -1,6 +1,7 @@
 use std::ffi::{CStr, CString, OsStr};
 use std::fmt;
 use std::io::{Read, Seek, SeekFrom, Write};
+#[cfg(unix)]
 use std::os::unix::ffi::OsStrExt;
 
 use anyhow::{bail, format_err, Error};
@@ -630,7 +631,10 @@ impl<R: Read + Seek> CatalogReader<R> {
 
         DirInfo::parse(&data, |etype, name, offset, size, mtime| {
             let mut path = std::path::PathBuf::from(prefix);
+            #[cfg(unix)]
             let name: &OsStr = OsStrExt::from_bytes(name);
+            #[cfg(not(unix))]
+            let name: &OsStr = OsStr::new(std::str::from_utf8(name).unwrap_or("<invalid utf8>"));
             path.push(name);
 
             match etype {

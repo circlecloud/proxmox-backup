@@ -1,8 +1,13 @@
 use std::fs::File;
-use std::io::{BufWriter, Seek, SeekFrom, Write};
+use std::io::{Seek, SeekFrom};
+#[cfg(unix)]
+use std::io::{BufWriter, Write};
 use std::ops::Range;
+#[cfg(unix)]
 use std::os::unix::io::AsRawFd;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(unix)]
+use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::task::Context;
@@ -10,19 +15,26 @@ use std::task::Context;
 use anyhow::{bail, format_err, Error};
 
 use proxmox_io::ReadExt;
+#[cfg(unix)]
 use proxmox_sys::mmap::Mmap;
+#[cfg(unix)]
 use proxmox_sys::process_locker::ProcessLockSharedGuard;
+#[cfg(unix)]
 use proxmox_uuid::Uuid;
 use pxar::accessor::{MaybeReady, ReadAt, ReadAtOperation};
 
 use pbs_tools::lru_cache::LruCache;
 
+#[cfg(unix)]
 use crate::chunk_stat::ChunkStat;
+#[cfg(unix)]
 use crate::chunk_store::ChunkStore;
+#[cfg(unix)]
 use crate::data_blob::{DataBlob, DataChunkBuilder};
 use crate::file_formats;
 use crate::index::{ChunkReadInfo, IndexFile};
 use crate::read_chunk::ReadChunk;
+#[cfg(unix)]
 use crate::Chunker;
 
 /// Header format definition for dynamic index files (`.dixd`)
@@ -82,7 +94,10 @@ impl DynamicEntry {
 pub struct DynamicIndexReader {
     _file: File,
     pub size: usize,
+    #[cfg(unix)]
     index: Mmap<DynamicEntry>,
+    #[cfg(not(unix))]
+    index: Vec<DynamicEntry>,
     pub uuid: [u8; 16],
     pub ctime: i64,
     pub index_csum: [u8; 32],
@@ -100,6 +115,7 @@ impl DynamicIndexReader {
         &self.index
     }
 
+    #[cfg(unix)]
     pub fn new(mut file: std::fs::File) -> Result<Self, Error> {
         // FIXME: This is NOT OUR job! Check the callers of this method and remove this!
         file.seek(SeekFrom::Start(0))?;
@@ -140,6 +156,54 @@ impl DynamicIndexReader {
                 nix::sys::mman::ProtFlags::PROT_READ,
                 nix::sys::mman::MapFlags::MAP_PRIVATE,
             )?
+        };
+
+        Ok(Self {
+            _file: file,
+            size,
+            index,
+            ctime,
+            uuid: header.uuid,
+            index_csum: header.index_csum,
+        })
+    }
+
+    #[cfg(not(unix))]
+    pub fn new(mut file: std::fs::File) -> Result<Self, Error> {
+        use std::io::Read;
+
+        file.seek(SeekFrom::Start(0))?;
+
+        let header_size = std::mem::size_of::<DynamicIndexHeader>();
+
+        let size = file.metadata()?.len() as usize;
+
+        if size < header_size {
+            bail!("index too small ({})", size);
+        }
+
+        let header: Box<DynamicIndexHeader> = unsafe { file.read_host_value_boxed()? };
+
+        if header.magic != file_formats::DYNAMIC_SIZED_CHUNK_INDEX_1_0 {
+            bail!("got unknown magic number");
+        }
+
+        let ctime = proxmox_time::epoch_i64();
+
+        let index_size = size - header_size;
+        let index_count = index_size / 40;
+        if index_count * 40 != index_size {
+            bail!("got unexpected file size");
+        }
+
+        let mut index_bytes = vec![0u8; index_size];
+        file.read_exact(&mut index_bytes)?;
+
+        // Safety: DynamicEntry is repr(C) with no padding, 40 bytes each
+        let index: Vec<DynamicEntry> = {
+            let ptr = index_bytes.as_ptr() as *const DynamicEntry;
+            let entries = unsafe { std::slice::from_raw_parts(ptr, index_count) };
+            entries.to_vec()
         };
 
         Ok(Self {
@@ -275,6 +339,7 @@ impl IndexFile for DynamicIndexReader {
 }
 
 /// Create dynamic index files (`.dixd`)
+#[cfg(unix)]
 pub struct DynamicIndexWriter {
     store: Arc<ChunkStore>,
     _lock: ProcessLockSharedGuard,
@@ -287,12 +352,14 @@ pub struct DynamicIndexWriter {
     pub ctime: i64,
 }
 
+#[cfg(unix)]
 impl Drop for DynamicIndexWriter {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.tmp_filename); // ignore errors
     }
 }
 
+#[cfg(unix)]
 impl DynamicIndexWriter {
     pub fn create(store: Arc<ChunkStore>, path: &Path) -> Result<Self, Error> {
         let shared_lock = store.try_shared_lock()?;
@@ -394,6 +461,7 @@ impl DynamicIndexWriter {
 /// Writer which splits a binary stream into dynamic sized chunks
 ///
 /// And store the resulting chunk list into the index file.
+#[cfg(unix)]
 pub struct DynamicChunkWriter {
     index: DynamicIndexWriter,
     closed: bool,
@@ -404,6 +472,7 @@ pub struct DynamicChunkWriter {
     chunk_buffer: Vec<u8>,
 }
 
+#[cfg(unix)]
 impl DynamicChunkWriter {
     pub fn new(index: DynamicIndexWriter, chunk_size: usize) -> Self {
         Self {
@@ -490,6 +559,7 @@ impl DynamicChunkWriter {
     }
 }
 
+#[cfg(unix)]
 impl Write for DynamicChunkWriter {
     fn write(&mut self, data: &[u8]) -> std::result::Result<usize, std::io::Error> {
         let chunker = &mut self.chunker;

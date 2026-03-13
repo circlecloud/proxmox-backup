@@ -1,0 +1,53 @@
+[package]
+name = "proxmox-router"
+description = "proxmox API Router and CLI utilities"
+version = "3.2.4"
+
+authors = ["Proxmox Support Team <support@proxmox.com>"]
+edition = "2021"
+license = "AGPL-3"
+repository = "https://git.proxmox.com/?p=proxmox.git"
+homepage = "https://proxmox.com"
+exclude = [ "debian" ]
+
+[[test]]
+name = "docs"
+path = "tests/docs.rs"
+test = true
+required-features = [ "cli" ]
+
+[dependencies]
+anyhow = "1.0"
+bytes = { version = "1.0", optional = true }
+env_logger = { version = "0.10", optional = true }
+futures = "0.3"
+http = { version = "1", optional = true }
+hyper = { version = "1", optional = true }
+percent-encoding = "2.1"
+serde = { version = "1.0", features = [ "derive" ] }
+serde_json = "1.0"
+serde_plain = "1"
+unicode-width ="0.2"
+
+# cli:
+rustyline = { version = "14", optional = true }
+libc = { version = "0.2", optional = true }
+
+proxmox-http = { git = "https://git.proxmox.com/git/proxmox.git", optional = true }
+proxmox-http-error = { git = "https://git.proxmox.com/git/proxmox.git" }
+proxmox-schema = { git = "https://git.proxmox.com/git/proxmox.git" }
+proxmox-async = { git = "https://git.proxmox.com/git/proxmox.git" }
+
+[target.'cfg(unix)'.dependencies]
+nix = { version = "0.26.1", features = [ "dir" ] }
+
+[dev-dependencies]
+tokio = { version = "1.6", features = ["macros", "rt"] }
+tokio-stream = "0.1.0"
+
+[features]
+default = [ "cli", "server" ]
+cli = [ "stream", "dep:env_logger", "dep:libc", "dep:rustyline" ]
+server = [ "dep:http", "dep:hyper", "dep:proxmox-http", "proxmox-http?/body" ]
+test-harness = [ "proxmox-schema/test-harness" ]
+stream = [ "dep:bytes", "dep:hyper", "dep:proxmox-http", "proxmox-http?/body" ]

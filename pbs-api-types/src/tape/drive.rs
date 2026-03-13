@@ -110,6 +110,7 @@ pub struct MamAttribute {
     pub value: String,
 }
 
+/// Tape density type.
 #[api()]
 #[derive(Serialize, Deserialize, Copy, Clone, Debug, PartialOrd, PartialEq)]
 pub enum TapeDensity {

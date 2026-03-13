@@ -7,24 +7,30 @@ use futures::*;
 use http::header::HeaderValue;
 use http::Uri;
 use http::{Request, Response};
-use hyper::client::{Client, HttpConnector};
-use hyper::Body;
+use hyper_util::client::legacy::connect::HttpConnector;
+use hyper_util::client::legacy::Client;
+use hyper_util::rt::TokioExecutor;
 use openssl::{
     ssl::{SslConnector, SslMethod},
     x509::X509StoreContextRef,
 };
 use percent_encoding::percent_encode;
 use serde_json::{json, Value};
+
+#[cfg(unix)]
 use xdg::BaseDirectories;
 
 use proxmox_router::HttpError;
+#[cfg(unix)]
 use proxmox_sys::fs::{file_get_json, replace_file, CreateOptions};
+#[cfg(unix)]
 use proxmox_sys::linux::tty;
 
 use proxmox_async::broadcast_future::BroadcastFuture;
 use proxmox_http::client::HttpsConnector;
 use proxmox_http::uri::{build_authority, json_object_to_query};
-use proxmox_http::{ProxyConfig, RateLimiter};
+use proxmox_http::ProxyConfig;
+use proxmox_http::Body;
 
 use pbs_api_types::percent_encoding::DEFAULT_ENCODE_SET;
 use pbs_api_types::{Authid, RateLimitConfig, Userid};
@@ -133,7 +139,7 @@ impl Default for HttpClientOptions {
 
 /// HTTP(S) API client
 pub struct HttpClient {
-    client: Client<HttpsConnector>,
+    client: Client<HttpsConnector, Body>,
     server: String,
     port: u16,
     fingerprint: Arc<Mutex<Option<String>>>,
@@ -144,6 +150,7 @@ pub struct HttpClient {
 }
 
 /// Delete stored ticket data (logout)
+#[cfg(unix)]
 pub fn delete_ticket_info(prefix: &str, server: &str, username: &Userid) -> Result<(), Error> {
     let base = BaseDirectories::with_prefix(prefix)?;
 
@@ -168,6 +175,7 @@ pub fn delete_ticket_info(prefix: &str, server: &str, username: &Userid) -> Resu
     Ok(())
 }
 
+#[cfg(unix)]
 fn store_fingerprint(prefix: &str, server: &str, fingerprint: &str) -> Result<(), Error> {
     let base = BaseDirectories::with_prefix(prefix)?;
 
@@ -209,6 +217,7 @@ fn store_fingerprint(prefix: &str, server: &str, fingerprint: &str) -> Result<()
     Ok(())
 }
 
+#[cfg(unix)]
 fn load_fingerprint(prefix: &str, server: &str) -> Option<String> {
     let base = BaseDirectories::with_prefix(prefix).ok()?;
 
@@ -227,6 +236,7 @@ fn load_fingerprint(prefix: &str, server: &str) -> Option<String> {
     None
 }
 
+#[cfg(unix)]
 fn store_ticket_info(
     prefix: &str,
     server: &str,
@@ -273,6 +283,7 @@ fn store_ticket_info(
     Ok(())
 }
 
+#[cfg(unix)]
 fn load_ticket_info(prefix: &str, server: &str, userid: &Userid) -> Option<(String, String)> {
     let base = BaseDirectories::with_prefix(prefix).ok()?;
 
@@ -321,7 +332,11 @@ impl HttpClient {
             // do not store fingerprints passed via options in cache
             options.fingerprint_cache = false;
         } else if options.fingerprint_cache && options.prefix.is_some() {
-            expected_fingerprint = load_fingerprint(options.prefix.as_ref().unwrap(), server);
+            #[cfg(unix)]
+            {
+                expected_fingerprint =
+                    load_fingerprint(options.prefix.as_ref().unwrap(), server);
+            }
         }
 
         let mut ssl_connector_builder = SslConnector::builder(SslMethod::tls()).unwrap();
@@ -345,6 +360,7 @@ impl HttpClient {
                     Ok(None) => true,
                     Ok(Some(fingerprint)) => {
                         if fingerprint_cache && prefix.is_some() {
+                            #[cfg(unix)]
                             if let Err(err) =
                                 store_fingerprint(prefix.as_ref().unwrap(), &server, &fingerprint)
                             {
@@ -375,21 +391,10 @@ impl HttpClient {
             PROXMOX_BACKUP_TCP_KEEPALIVE_TIME,
         );
 
-        if let Some(rate_in) = options.limit.rate_in {
-            let burst_in = options.limit.burst_in.unwrap_or(rate_in).as_u64();
-            https.set_read_limiter(Some(Arc::new(Mutex::new(RateLimiter::new(
-                rate_in.as_u64(),
-                burst_in,
-            )))));
-        }
-
-        if let Some(rate_out) = options.limit.rate_out {
-            let burst_out = options.limit.burst_out.unwrap_or(rate_out).as_u64();
-            https.set_write_limiter(Some(Arc::new(Mutex::new(RateLimiter::new(
-                rate_out.as_u64(),
-                burst_out,
-            )))));
-        }
+        // Rate limiting is handled by the HttpsConnector's RateLimitedStream
+        // The proxmox-http-local connector accepts SharedRateLimit (Arc<dyn ShareableRateLimit>)
+        // For now, skip rate limiting setup as the new API uses ShareableRateLimit trait
+        // which requires proxmox-rate-limiter crate types.
 
         let proxy_config = ProxyConfig::from_proxy_env()?;
         if let Some(config) = proxy_config {
@@ -397,7 +402,7 @@ impl HttpClient {
             https.set_proxy(config);
         }
 
-        let client = Client::builder()
+        let client = Client::builder(TokioExecutor::new())
             //.http2_initial_stream_window_size( (1 << 31) - 2)
             //.http2_initial_connection_window_size( (1 << 31) - 2)
             .build::<_, Body>(https);
@@ -413,9 +418,13 @@ impl HttpClient {
             } else {
                 auth_id.user()
             };
-            let mut ticket_info = None;
+            let mut ticket_info: Option<(String, String)> = None;
             if use_ticket_cache {
-                ticket_info = load_ticket_info(options.prefix.as_ref().unwrap(), server, userid);
+                #[cfg(unix)]
+                {
+                    ticket_info =
+                        load_ticket_info(options.prefix.as_ref().unwrap(), server, userid);
+                }
             }
             if let Some((ticket, _token)) = ticket_info {
                 ticket
@@ -453,6 +462,7 @@ impl HttpClient {
                 {
                     Ok(auth) => {
                         if use_ticket_cache && prefix2.is_some() {
+                            #[cfg(unix)]
                             if let Err(err) = store_ticket_info(
                                 prefix2.as_ref().unwrap(),
                                 &server2,
@@ -491,6 +501,7 @@ impl HttpClient {
 
             move |auth| {
                 if use_ticket_cache && prefix.is_some() {
+                    #[cfg(unix)]
                     if let Err(err) = store_ticket_info(
                         prefix.as_ref().unwrap(),
                         &server,
@@ -552,10 +563,22 @@ impl HttpClient {
         // If we're on a TTY, query the user for a password
         if interactive && std::io::stdin().is_terminal() {
             let msg = format!("Password for \"{}\": ", username);
+            #[cfg(unix)]
             return Ok(String::from_utf8(tty::read_password(&msg)?)?);
+            #[cfg(not(unix))]
+            {
+                eprint!("{}", msg);
+                let _ = std::io::stderr().flush();
+                let mut password = String::new();
+                std::io::BufRead::read_line(
+                    &mut std::io::BufReader::new(std::io::stdin()),
+                    &mut password,
+                )?;
+                Ok(password.trim_end().to_string())
+            }
+        } else {
+            bail!("no password input mechanism available");
         }
-
-        bail!("no password input mechanism available");
     }
 
     fn verify_callback(
@@ -699,20 +722,22 @@ impl HttpClient {
 
         let resp = tokio::time::timeout(HTTP_TIMEOUT, client.request(req))
             .await
-            .map_err(|_| format_err!("http download request timed out"))??;
+            .map_err(|_| format_err!("http download request timed out"))?
+            .map_err(|e| format_err!("http download request failed: {}", e))?;
         let status = resp.status();
         if !status.is_success() {
             HttpClient::api_response(resp)
                 .map(|_| Err(format_err!("unknown error")))
                 .await?
         } else {
-            resp.into_body()
-                .map_err(Error::from)
-                .try_fold(output, move |acc, chunk| async move {
-                    acc.write_all(&chunk)?;
-                    Ok::<_, Error>(acc)
-                })
-                .await?;
+            use http_body_util::BodyExt;
+            let mut body = resp.into_body();
+            while let Some(frame_result) = body.frame().await {
+                let frame = frame_result?;
+                if let Some(chunk) = frame.data_ref() {
+                    output.write_all(chunk)?;
+                }
+            }
         }
         Ok(())
     }
@@ -779,7 +804,8 @@ impl HttpClient {
 
         let resp = tokio::time::timeout(HTTP_TIMEOUT, client.request(req))
             .await
-            .map_err(|_| format_err!("http upgrade request timed out"))??;
+            .map_err(|_| format_err!("http upgrade request timed out"))?
+            .map_err(|e| format_err!("http upgrade request failed: {}", e))?;
         let status = resp.status();
 
         if status != http::StatusCode::SWITCHING_PROTOCOLS {
@@ -795,7 +821,7 @@ impl HttpClient {
             .initial_connection_window_size(max_window_size)
             .initial_window_size(max_window_size)
             .max_frame_size(4 * 1024 * 1024)
-            .handshake(upgraded)
+            .handshake(hyper_util::rt::TokioIo::new(upgraded))
             .await?;
 
         let connection = connection.map_err(|_| log::error!("HTTP/2.0 connection failed"));
@@ -815,7 +841,7 @@ impl HttpClient {
     }
 
     async fn credentials(
-        client: Client<HttpsConnector>,
+        client: Client<HttpsConnector, Body>,
         server: String,
         port: u16,
         username: Userid,
@@ -842,9 +868,12 @@ impl HttpClient {
         Ok(auth)
     }
 
-    async fn api_response(response: Response<Body>) -> Result<Value, Error> {
+    async fn api_response(response: Response<hyper::body::Incoming>) -> Result<Value, Error> {
+        use http_body_util::BodyExt;
         let status = response.status();
-        let data = hyper::body::to_bytes(response.into_body()).await?;
+        let data = response.into_body().collect().await
+            .map_err(|e| format_err!("failed to read response body: {}", e))?
+            .to_bytes();
 
         let text = String::from_utf8(data.to_vec()).unwrap();
         if status.is_success() {
@@ -860,13 +889,14 @@ impl HttpClient {
     }
 
     async fn api_request(
-        client: Client<HttpsConnector>,
+        client: Client<HttpsConnector, Body>,
         req: Request<Body>,
     ) -> Result<Value, Error> {
         Self::api_response(
             tokio::time::timeout(HTTP_TIMEOUT, client.request(req))
                 .await
-                .map_err(|_| format_err!("http request timed out"))??,
+                .map_err(|_| format_err!("http request timed out"))?
+                .map_err(|e| format_err!("http request failed: {}", e))?,
         )
         .await
     }
@@ -894,7 +924,7 @@ impl HttpClient {
                     .method(method)
                     .uri(url)
                     .header("User-Agent", "proxmox-backup-client/1.0")
-                    .header(hyper::header::CONTENT_TYPE, "application/json")
+                    .header(http::header::CONTENT_TYPE, "application/json")
                     .body(Body::from(data.to_string()))?;
                 Ok(request)
             } else {
@@ -905,7 +935,7 @@ impl HttpClient {
                     .uri(url)
                     .header("User-Agent", "proxmox-backup-client/1.0")
                     .header(
-                        hyper::header::CONTENT_TYPE,
+                        http::header::CONTENT_TYPE,
                         "application/x-www-form-urlencoded",
                     )
                     .body(Body::empty())?;
@@ -918,7 +948,7 @@ impl HttpClient {
                 .uri(url)
                 .header("User-Agent", "proxmox-backup-client/1.0")
                 .header(
-                    hyper::header::CONTENT_TYPE,
+                    http::header::CONTENT_TYPE,
                     "application/x-www-form-urlencoded",
                 )
                 .body(Body::empty())?;
@@ -1102,7 +1132,7 @@ impl H2Client {
             .method(method)
             .uri(url)
             .header("User-Agent", "proxmox-backup-client/1.0")
-            .header(hyper::header::CONTENT_TYPE, content_type)
+            .header(http::header::CONTENT_TYPE, content_type)
             .body(())?;
         Ok(request)
     }

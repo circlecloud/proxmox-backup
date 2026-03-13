@@ -3,9 +3,18 @@
 //! This library implements the client side to access the backups
 //! server using https.
 
+#[cfg(unix)]
 pub mod catalog_shell;
+#[cfg(unix)]
 pub mod pxar;
+#[cfg(windows)]
+pub mod pxar_windows;
+/// Re-export so callers can use `pbs_client::pxar::*` on all platforms.
+#[cfg(windows)]
+pub use pxar_windows as pxar;
 pub mod tools;
+#[cfg(windows)]
+pub mod vss;
 
 mod merge_known_chunks;
 pub mod pipe_to_stream;
@@ -13,7 +22,9 @@ pub mod pipe_to_stream;
 mod http_client;
 pub use http_client::*;
 
+#[cfg(unix)]
 mod vsock_client;
+#[cfg(unix)]
 pub use vsock_client::*;
 
 mod task_log;
@@ -28,8 +39,15 @@ pub use backup_writer::*;
 mod remote_chunk_reader;
 pub use remote_chunk_reader::*;
 
+#[cfg(unix)]
 mod pxar_backup_stream;
+#[cfg(unix)]
 pub use pxar_backup_stream::*;
+
+#[cfg(windows)]
+mod pxar_backup_stream_windows;
+#[cfg(windows)]
+pub use pxar_backup_stream_windows::*;
 
 mod backup_repo;
 pub use backup_repo::*;

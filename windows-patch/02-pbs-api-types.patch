@@ -1,0 +1,59 @@
+diff --git a/pbs-api-types/src/crypto.rs b/pbs-api-types/src/crypto.rs
+index cdc1ba64..7b274982 100644
+--- a/pbs-api-types/src/crypto.rs
++++ b/pbs-api-types/src/crypto.rs
+@@ -88,7 +88,7 @@ pub mod bytes_as_fingerprint {
+         let mut s = String::deserialize(deserializer)?;
+         s.retain(|c| c != ':');
+         let mut out = MaybeUninit::<[u8; 32]>::uninit();
+-        hex::decode_to_slice(s.as_bytes(), unsafe { &mut (*out.as_mut_ptr())[..] })
++        hex::decode_to_slice(s.as_bytes(), unsafe { &mut *out.as_mut_ptr() })
+             .map_err(serde::de::Error::custom)?;
+         Ok(unsafe { out.assume_init() })
+     }
+diff --git a/pbs-api-types/src/datastore.rs b/pbs-api-types/src/datastore.rs
+index 31767417..c6168093 100644
+--- a/pbs-api-types/src/datastore.rs
++++ b/pbs-api-types/src/datastore.rs
+@@ -89,14 +89,14 @@ pub const BACKUP_NAMESPACE_SCHEMA: Schema = StringSchema::new("Namespace.")
+ pub const NS_MAX_DEPTH_SCHEMA: Schema =
+     IntegerSchema::new("How many levels of namespaces should be operated on (0 == no recursion)")
+         .minimum(0)
+-        .maximum(MAX_NAMESPACE_DEPTH as isize)
+-        .default(MAX_NAMESPACE_DEPTH as isize)
++        .maximum(MAX_NAMESPACE_DEPTH as i64)
++        .default(MAX_NAMESPACE_DEPTH as i64)
+         .schema();
+ 
+ pub const NS_MAX_DEPTH_REDUCED_SCHEMA: Schema =
+ IntegerSchema::new("How many levels of namespaces should be operated on (0 == no recursion, empty == automatic full recursion, namespace depths reduce maximum allowed value)")
+     .minimum(0)
+-    .maximum(MAX_NAMESPACE_DEPTH as isize)
++    .maximum(MAX_NAMESPACE_DEPTH as i64)
+     .schema();
+ 
+ pub const DATASTORE_SCHEMA: Schema = StringSchema::new("Datastore name.")
+diff --git a/pbs-api-types/src/lib.rs b/pbs-api-types/src/lib.rs
+index a3ad185b..401610d8 100644
+--- a/pbs-api-types/src/lib.rs
++++ b/pbs-api-types/src/lib.rs
+@@ -288,6 +288,7 @@ pub enum NodePowerCommand {
+     Shutdown,
+ }
+ 
++/// Task state type.
+ #[api()]
+ #[derive(Eq, PartialEq, Debug, Serialize, Deserialize)]
+ #[serde(rename_all = "lowercase")]
+diff --git a/pbs-api-types/src/tape/drive.rs b/pbs-api-types/src/tape/drive.rs
+index 2b788bd6..d97f89a1 100644
+--- a/pbs-api-types/src/tape/drive.rs
++++ b/pbs-api-types/src/tape/drive.rs
+@@ -110,6 +110,7 @@ pub struct MamAttribute {
+     pub value: String,
+ }
+ 
++/// Tape density type.
+ #[api()]
+ #[derive(Serialize, Deserialize, Copy, Clone, Debug, PartialOrd, PartialEq)]
+ pub enum TapeDensity {

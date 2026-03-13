@@ -1,4 +1,7 @@
-use std::io::{IsTerminal, Read};
+use std::io::IsTerminal;
+#[cfg(unix)]
+use std::io::Read;
+#[cfg(unix)]
 use std::os::unix::io::{FromRawFd, RawFd};
 use std::path::PathBuf;
 
@@ -6,10 +9,25 @@ use anyhow::{bail, format_err, Error};
 use serde_json::Value;
 
 use proxmox_schema::*;
+#[cfg(unix)]
 use proxmox_sys::fs::file_get_contents;
+#[cfg(unix)]
 use proxmox_sys::linux::tty;
 
 use pbs_api_types::CryptMode;
+
+/// Cross-platform file_get_contents: reads entire file into a Vec<u8>.
+fn file_get_contents_portable(path: impl AsRef<std::path::Path>) -> Result<Vec<u8>, Error> {
+    #[cfg(unix)]
+    {
+        file_get_contents(path)
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::read(path.as_ref())
+            .map_err(|err| format_err!("unable to read file {:?} - {}", path.as_ref(), err))
+    }
+}
 
 pub const DEFAULT_ENCRYPTION_KEY_FILE_NAME: &str = "encryption-key.json";
 pub const DEFAULT_MASTER_PUBKEY_FILE_NAME: &str = "master-public.pem";
@@ -99,14 +117,11 @@ fn do_crypto_parameters(param: &Value, keep_keyfd_open: bool) -> Result<CryptoPa
         None => None,
     };
 
-    let key_fd = match param.get("keyfd") {
+    let key_fd: Option<i64> = match param.get("keyfd") {
         Some(Value::Number(key_fd)) => Some(
-            RawFd::try_from(
-                key_fd
-                    .as_i64()
-                    .ok_or_else(|| format_err!("bad key fd: {:?}", key_fd))?,
-            )
-            .map_err(|err| format_err!("bad key fd: {:?}: {}", key_fd, err))?,
+            key_fd
+                .as_i64()
+                .ok_or_else(|| format_err!("bad key fd: {:?}", key_fd))?,
         ),
         Some(_) => bail!("bad --keyfd parameter type"),
         None => None,
@@ -118,14 +133,11 @@ fn do_crypto_parameters(param: &Value, keep_keyfd_open: bool) -> Result<CryptoPa
         None => None,
     };
 
-    let master_pubkey_fd = match param.get("master-pubkey-fd") {
+    let master_pubkey_fd: Option<i64> = match param.get("master-pubkey-fd") {
         Some(Value::Number(key_fd)) => Some(
-            RawFd::try_from(
-                key_fd
-                    .as_i64()
-                    .ok_or_else(|| format_err!("bad master public key fd: {:?}", key_fd))?,
-            )
-            .map_err(|err| format_err!("bad public master key fd: {:?}: {}", key_fd, err))?,
+            key_fd
+                .as_i64()
+                .ok_or_else(|| format_err!("bad master public key fd: {:?}", key_fd))?,
         ),
         Some(_) => bail!("bad --master-pubkey-fd parameter type"),
         None => None,
@@ -141,22 +153,32 @@ fn do_crypto_parameters(param: &Value, keep_keyfd_open: bool) -> Result<CryptoPa
         (Some(_), Some(_)) => bail!("--keyfile and --keyfd are mutually exclusive"),
         (Some(keyfile), None) => Some(KeyWithSource::from_path(
             keyfile.clone(),
-            file_get_contents(keyfile)?,
+            file_get_contents_portable(keyfile)?,
         )),
         (None, Some(fd)) => {
-            let mut input = unsafe { std::fs::File::from_raw_fd(fd) };
-            let mut data = Vec::new();
-            let _len: usize = input.read_to_end(&mut data).map_err(|err| {
-                format_err!("error reading encryption key from fd {}: {}", fd, err)
-            })?;
-            if keep_keyfd_open {
-                // don't close fd if requested, and try to reset seek position
-                std::mem::forget(input);
-                unsafe {
-                    libc::lseek(fd, 0, libc::SEEK_SET);
+            #[cfg(unix)]
+            {
+                let fd = RawFd::try_from(fd)
+                    .map_err(|err| format_err!("bad key fd: {:?}: {}", fd, err))?;
+                let mut input = unsafe { std::fs::File::from_raw_fd(fd) };
+                let mut data = Vec::new();
+                let _len: usize = input.read_to_end(&mut data).map_err(|err| {
+                    format_err!("error reading encryption key from fd {}: {}", fd, err)
+                })?;
+                if keep_keyfd_open {
+                    // don't close fd if requested, and try to reset seek position
+                    std::mem::forget(input);
+                    unsafe {
+                        libc::lseek(fd, 0, libc::SEEK_SET);
+                    }
                 }
+                Some(KeyWithSource::from_fd(data))
             }
-            Some(KeyWithSource::from_fd(data))
+            #[cfg(not(unix))]
+            {
+                let _ = keep_keyfd_open;
+                bail!("--keyfd is not supported on this platform (fd {})", fd);
+            }
         }
     };
 
@@ -165,15 +187,24 @@ fn do_crypto_parameters(param: &Value, keep_keyfd_open: bool) -> Result<CryptoPa
         (Some(_), Some(_)) => bail!("--keyfile and --keyfd are mutually exclusive"),
         (Some(keyfile), None) => Some(KeyWithSource::from_path(
             keyfile.clone(),
-            file_get_contents(keyfile)?,
+            file_get_contents_portable(keyfile)?,
         )),
         (None, Some(fd)) => {
-            let input = unsafe { std::fs::File::from_raw_fd(fd) };
-            let mut data = Vec::new();
-            let _len: usize = { input }
-                .read_to_end(&mut data)
-                .map_err(|err| format_err!("error reading master key from fd {}: {}", fd, err))?;
-            Some(KeyWithSource::from_fd(data))
+            #[cfg(unix)]
+            {
+                let fd = RawFd::try_from(fd)
+                    .map_err(|err| format_err!("bad public master key fd: {:?}: {}", fd, err))?;
+                let input = unsafe { std::fs::File::from_raw_fd(fd) };
+                let mut data = Vec::new();
+                let _len: usize = { input }
+                    .read_to_end(&mut data)
+                    .map_err(|err| format_err!("error reading master key from fd {}: {}", fd, err))?;
+                Some(KeyWithSource::from_fd(data))
+            }
+            #[cfg(not(unix))]
+            {
+                bail!("--master-pubkey-fd is not supported on this platform (fd {})", fd);
+            }
         }
     };
 
@@ -290,14 +321,14 @@ pub fn place_default_encryption_key() -> Result<PathBuf, Error> {
 #[cfg(not(test))]
 pub(crate) fn read_optional_default_encryption_key() -> Result<Option<KeyWithSource>, Error> {
     find_default_encryption_key()?
-        .map(|path| file_get_contents(path).map(KeyWithSource::from_default))
+        .map(|path| file_get_contents_portable(path).map(KeyWithSource::from_default))
         .transpose()
 }
 
 #[cfg(not(test))]
 pub(crate) fn read_optional_default_master_pubkey() -> Result<Option<KeyWithSource>, Error> {
     find_default_master_pubkey()?
-        .map(|path| file_get_contents(path).map(KeyWithSource::from_default))
+        .map(|path| file_get_contents_portable(path).map(KeyWithSource::from_default))
         .transpose()
 }
 
@@ -352,7 +383,20 @@ pub fn get_encryption_key_password() -> Result<Vec<u8>, Error> {
 
     // If we're on a TTY, query the user for a password
     if std::io::stdin().is_terminal() {
+        #[cfg(unix)]
         return tty::read_password("Encryption Key Password: ");
+        #[cfg(not(unix))]
+        {
+            use std::io::Write;
+            eprint!("Encryption Key Password: ");
+            let _ = std::io::stderr().flush();
+            let mut password = String::new();
+            std::io::BufRead::read_line(
+                &mut std::io::BufReader::new(std::io::stdin()),
+                &mut password,
+            )?;
+            return Ok(password.trim_end().as_bytes().to_vec());
+        }
     }
 
     bail!("no password input mechanism available");
@@ -372,6 +416,7 @@ fn create_testdir(name: &str) -> Result<String, Error> {
     Ok(testdir.to_str().unwrap().to_string())
 }
 
+#[cfg(unix)]
 #[test]
 // WARNING: there must only be one test for crypto_parameters as the default key handling is not
 // safe w.r.t. concurrency

@@ -1,0 +1,64 @@
+diff --git a/pbs-tools/Cargo.toml b/pbs-tools/Cargo.toml
+index 3dcae88a..136cb83c 100644
+--- a/pbs-tools/Cargo.toml
++++ b/pbs-tools/Cargo.toml
+@@ -17,9 +17,7 @@ foreign-types.workspace = true
+ futures.workspace = true
+ hex.workspace = true
+ lazy_static.workspace = true
+-libc.workspace = true
+ log.workspace = true
+-nix.workspace = true
+ nom.workspace = true
+ openssl.workspace = true
+ regex.workspace = true
+@@ -34,11 +32,15 @@ proxmox-async.workspace = true
+ proxmox-io = { workspace = true, features = [ "tokio" ] }
+ proxmox-human-byte.workspace = true
+ proxmox-lang.workspace=true
+-proxmox-sys.workspace = true
+ proxmox-time.workspace = true
+ 
+ pbs-api-types.workspace = true
+ pbs-buildcfg.workspace = true
+ 
++[target.'cfg(unix)'.dependencies]
++libc.workspace = true
++nix.workspace = true
++proxmox-sys.workspace = true
++
+ [dev-dependencies]
+ tokio = { workspace = true, features = [ "macros" ] }
+diff --git a/pbs-tools/src/lib.rs b/pbs-tools/src/lib.rs
+index bee5c1c0..0604fb46 100644
+--- a/pbs-tools/src/lib.rs
++++ b/pbs-tools/src/lib.rs
+@@ -1,4 +1,3 @@
+-pub mod cert;
+ pub mod crypt_config;
+ pub mod format;
+ pub mod json;
+@@ -6,6 +5,9 @@ pub mod lru_cache;
+ pub mod nom;
+ pub mod sha;
+ 
++#[cfg(unix)]
++pub mod cert;
++
+ pub mod async_lru_cache;
+ 
+ /// Set MMAP_THRESHOLD to a fixed value (128 KiB)
+@@ -21,8 +23,13 @@ pub mod async_lru_cache;
+ /// lower latency, which reduces the peak *and* average RSS size by an order of magnitude when
+ /// running backup jobs. We measured a reduction by a factor of 10-20 in experiments and see much
+ /// less erratic behavior in the overall's runtime RSS size.
++#[cfg(target_os = "linux")]
+ pub fn setup_libc_malloc_opts() {
+     unsafe {
+         libc::mallopt(libc::M_MMAP_THRESHOLD, 4096 * 32);
+     }
+ }
++
++/// No-op on Windows — libc malloc tuning is not applicable.
++#[cfg(target_os = "windows")]
++pub fn setup_libc_malloc_opts() {}

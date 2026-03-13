@@ -247,7 +247,18 @@ fn generate_qr_code(output_type: &str, lines: &[String]) -> Result<Vec<u8>, Erro
         .wait_with_output()
         .map_err(|_| format_err!("Failed to read stdout"))?;
 
+    #[cfg(unix)]
     let output = proxmox_sys::command::command_output(output, None)?;
+    #[cfg(not(unix))]
+    let output = {
+        if !output.status.success() {
+            bail!(
+                "command failed with {}",
+                output.status
+            );
+        }
+        output.stdout
+    };
 
     Ok(output)
 }

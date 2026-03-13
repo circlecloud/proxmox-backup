@@ -15,46 +15,95 @@ pub const PROXMOX_PKG_RELEASE: &str = env!("CARGO_PKG_VERSION_PATCH");
 pub const PROXMOX_PKG_REPOID: &str = env!("REPOID");
 
 /// The configured configuration directory
+#[cfg(unix)]
 pub const CONFIGDIR: &str = "/etc/proxmox-backup";
+#[cfg(windows)]
+pub const CONFIGDIR: &str = "C:\\ProgramData\\Proxmox\\Backup";
+
+#[cfg(unix)]
 pub const JS_DIR: &str = "/usr/share/javascript/proxmox-backup";
+#[cfg(windows)]
+pub const JS_DIR: &str = "C:\\ProgramData\\Proxmox\\Backup\\js";
 
 /// Unix system user used by proxmox-backup-proxy
+#[cfg(unix)]
 pub const BACKUP_USER_NAME: &str = "backup";
 /// Unix system group used by proxmox-backup-proxy
+#[cfg(unix)]
 pub const BACKUP_GROUP_NAME: &str = "backup";
 
+#[cfg(unix)]
 #[macro_export]
 macro_rules! PROXMOX_BACKUP_RUN_DIR_M {
     () => {
         "/run/proxmox-backup"
     };
 }
+#[cfg(windows)]
+#[macro_export]
+macro_rules! PROXMOX_BACKUP_RUN_DIR_M {
+    () => {
+        "C:\\ProgramData\\Proxmox\\Backup\\run"
+    };
+}
 
+#[cfg(unix)]
 #[macro_export]
 macro_rules! PROXMOX_BACKUP_STATE_DIR_M {
     () => {
         "/var/lib/proxmox-backup"
     };
 }
+#[cfg(windows)]
+#[macro_export]
+macro_rules! PROXMOX_BACKUP_STATE_DIR_M {
+    () => {
+        "C:\\ProgramData\\Proxmox\\Backup\\state"
+    };
+}
 
+#[cfg(unix)]
 #[macro_export]
 macro_rules! PROXMOX_BACKUP_LOG_DIR_M {
     () => {
         "/var/log/proxmox-backup"
     };
 }
+#[cfg(windows)]
+#[macro_export]
+macro_rules! PROXMOX_BACKUP_LOG_DIR_M {
+    () => {
+        "C:\\ProgramData\\Proxmox\\Backup\\log"
+    };
+}
 
+#[cfg(unix)]
 #[macro_export]
 macro_rules! PROXMOX_BACKUP_CACHE_DIR_M {
     () => {
         "/var/cache/proxmox-backup"
     };
 }
+#[cfg(windows)]
+#[macro_export]
+macro_rules! PROXMOX_BACKUP_CACHE_DIR_M {
+    () => {
+        "C:\\ProgramData\\Proxmox\\Backup\\cache"
+    };
+}
 
+#[cfg(unix)]
 #[macro_export]
 macro_rules! PROXMOX_BACKUP_FILE_RESTORE_BIN_DIR_M {
     () => {
         "/usr/lib/x86_64-linux-gnu/proxmox-backup/file-restore"
+    };
+}
+#[cfg(windows)]
+#[macro_export]
+macro_rules! PROXMOX_BACKUP_FILE_RESTORE_BIN_DIR_M {
+    () => {
+        "C:\\Program Files\\Proxmox\\Backup\\file-restore"
     };
 }
 
@@ -106,16 +155,32 @@ pub const PROXMOX_BACKUP_SUBSCRIPTION_FN: &str = configdir!("/subscription");
 /// use pbs_buildcfg::configdir;
 /// let cert_path = configdir!("/proxy.pfx");
 /// ```
+#[cfg(unix)]
 #[macro_export]
 macro_rules! configdir {
     ($subdir:expr) => {
         concat!("/etc/proxmox-backup", $subdir)
     };
 }
+#[cfg(windows)]
+#[macro_export]
+macro_rules! configdir {
+    ($subdir:expr) => {
+        concat!("C:\\ProgramData\\Proxmox\\Backup", $subdir)
+    };
+}
 
 /// Prepend the run directory to a file name.
 ///
 /// This is a simply way to get the full path for files in `/run`.
+#[cfg(unix)]
+#[macro_export]
+macro_rules! rundir {
+    ($subdir:expr) => {
+        concat!($crate::PROXMOX_BACKUP_RUN_DIR_M!(), $subdir)
+    };
+}
+#[cfg(windows)]
 #[macro_export]
 macro_rules! rundir {
     ($subdir:expr) => {

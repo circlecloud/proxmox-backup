@@ -1,10 +1,12 @@
-pub mod cert;
 pub mod crypt_config;
 pub mod format;
 pub mod json;
 pub mod lru_cache;
 pub mod nom;
 pub mod sha;
+
+#[cfg(unix)]
+pub mod cert;
 
 pub mod async_lru_cache;
 
@@ -21,8 +23,13 @@ pub mod async_lru_cache;
 /// lower latency, which reduces the peak *and* average RSS size by an order of magnitude when
 /// running backup jobs. We measured a reduction by a factor of 10-20 in experiments and see much
 /// less erratic behavior in the overall's runtime RSS size.
+#[cfg(target_os = "linux")]
 pub fn setup_libc_malloc_opts() {
     unsafe {
         libc::mallopt(libc::M_MMAP_THRESHOLD, 4096 * 32);
     }
 }
+
+/// No-op on Windows — libc malloc tuning is not applicable.
+#[cfg(target_os = "windows")]
+pub fn setup_libc_malloc_opts() {}

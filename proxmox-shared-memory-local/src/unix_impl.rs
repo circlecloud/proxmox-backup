@@ -1,0 +1,219 @@
+#![deny(unsafe_op_in_unsafe_fn)]
+
+use std::ffi::{CStr, CString};
+use std::fs::File;
+use std::mem::MaybeUninit;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::io::AsRawFd;
+use std::os::unix::io::FromRawFd;
+use std::path::Path;
+
+use anyhow::{bail, format_err, Error};
+use nix::errno::Errno;
+use nix::fcntl::OFlag;
+use nix::sys::mman::{MapFlags, MsFlags, ProtFlags};
+use nix::sys::stat::Mode;
+
+use proxmox_sys::error::SysError;
+use proxmox_sys::fs::CreateOptions;
+use proxmox_sys::mmap::Mmap;
+
+use crate::Init;
+
+/// Memory mapped shared memory region
+///
+/// This allows access to same memory region for multiple
+/// processes. You should only use atomic types from 'std::sync::atomic', or
+/// protect the data with [SharedMutex](crate::SharedMutex).
+///
+/// SizeOf(T) needs to be a multiple of 4096 (the page size).
+pub struct SharedMemory<T> {
+    mmap: Mmap<T>,
+}
+
+const fn up_to_page_size(n: usize) -> usize {
+    // FIXME: use sysconf(_SC_PAGE_SIZE)
+    (n + 4095) & !4095
+}
+
+fn mmap_file<T: Init>(file: &mut File, initialize: bool) -> Result<Mmap<T>, Error> {
+    // map it as MaybeUninit
+    let mut mmap: Mmap<MaybeUninit<T>> = unsafe {
+        Mmap::map_fd(
+            file,
+            0,
+            1,
+            ProtFlags::PROT_READ | ProtFlags::PROT_WRITE,
+            MapFlags::MAP_SHARED | MapFlags::MAP_NORESERVE | MapFlags::MAP_POPULATE,
+        )?
+    };
+
+    if initialize {
+        Init::initialize(&mut mmap[0]);
+    }
+
+    match Init::check_type_magic(&mmap[0]) {
+        Ok(()) => (),
+        Err(err) => bail!("detected wrong types in mmaped files: {}", err),
+    }
+
+    Ok(unsafe { std::mem::transmute::<Mmap<MaybeUninit<T>>, Mmap<T>>(mmap) })
+}
+
+impl<T: Sized + Init> SharedMemory<T> {
+    /// Open and mmap the file given at path, checking if the file resides on tmpfs. Further,
+    /// checks the size to be multiples of the page size.
+    /// Creates the file and path directories with given create options if they do not exist.
+    pub fn open(path: &Path, options: CreateOptions) -> Result<Self, Error> {
+        Self::open_impl(path, options, false)
+    }
+
+    /// Open and mmap the file given at path, without checking if it is located on a tmpfs.
+    /// Checks the size to be multiples of the page size.
+    /// Creates the file and path directories with given create options if they do not exist.
+    pub fn open_non_tmpfs(path: &Path, options: CreateOptions) -> Result<Self, Error> {
+        Self::open_impl(path, options, true)
+    }
+
+    fn open_impl(
+        path: &Path,
+        options: CreateOptions,
+        skip_tmpfs_check: bool,
+    ) -> Result<Self, Error> {
+        let size = std::mem::size_of::<T>();
+        let up_size = up_to_page_size(size);
+
+        if size != up_size {
+            bail!(
+                "SharedMemory::open {:?} failed - data size {} is not a multiple of 4096",
+                path,
+                size
+            );
+        }
+
+        let mmap = Self::open_shmem_impl(path, options, skip_tmpfs_check)?;
+
+        Ok(Self { mmap })
+    }
+
+    /// Open and mmap the file given at path, checking if the file resides on tmpfs.
+    /// Creates the file and path directories with given create options if they do not exist.
+    pub fn open_shmem<P: AsRef<Path>>(path: P, options: CreateOptions) -> Result<Mmap<T>, Error> {
+        Self::open_shmem_impl(path, options, false)
+    }
+
+    /// Open and mmap the file given at path, without checking if it is located on a tmpfs.
+    /// Creates the file and path directories with given create options if they do not exist.
+    pub fn open_shmem_non_tmpfs<P: AsRef<Path>>(
+        path: P,
+        options: CreateOptions,
+    ) -> Result<Mmap<T>, Error> {
+        Self::open_shmem_impl(path, options, true)
+    }
+
+    fn open_shmem_impl<P: AsRef<Path>>(
+        path: P,
+        options: CreateOptions,
+        skip_tmpfs_check: bool,
+    ) -> Result<Mmap<T>, Error> {
+        let path = path.as_ref();
+
+        let dir_name = path
+            .parent()
+            .ok_or_else(|| format_err!("bad path {:?}", path))?
+            .to_owned();
+
+        if !skip_tmpfs_check {
+            let statfs = nix::sys::statfs::statfs(&dir_name)?;
+            if statfs.filesystem_type() != nix::sys::statfs::TMPFS_MAGIC {
+                bail!("path {:?} is not on tmpfs", dir_name);
+            }
+        }
+
+        let oflag = OFlag::O_RDWR | OFlag::O_CLOEXEC;
+
+        // Try to open existing file
+        match nix::fcntl::open(path, oflag, Mode::empty()) {
+            Ok(fd) => {
+                let mut file = unsafe { File::from_raw_fd(fd) };
+                let mmap = mmap_file(&mut file, false)?;
+                return Ok(mmap);
+            }
+            Err(err) => {
+                if err.not_found() {
+                    // fall true -  try to create the file
+                } else {
+                    bail!("open {:?} failed - {}", path, err);
+                }
+            }
+        }
+
+        // create temporary file using O_TMPFILE
+        let mut file = match nix::fcntl::open(&dir_name, oflag | OFlag::O_TMPFILE, Mode::empty()) {
+            Ok(fd) => {
+                let mut file = unsafe { File::from_raw_fd(fd) };
+                options.apply_to(&mut file, &dir_name)?;
+                file
+            }
+            Err(err) => {
+                bail!("open tmpfile in {:?} failed - {}", dir_name, err);
+            }
+        };
+
+        let size = std::mem::size_of::<T>();
+        let size = up_to_page_size(size);
+
+        nix::unistd::ftruncate(&file, size as i64)?;
+
+        // link the file into place:
+        let proc_path = format!("/proc/self/fd/{}\0", file.as_raw_fd());
+        let proc_path = unsafe { CStr::from_bytes_with_nul_unchecked(proc_path.as_bytes()) };
+
+        let mmap = mmap_file(&mut file, true)?;
+
+        let res = {
+            let path = CString::new(path.as_os_str().as_bytes())?;
+            Errno::result(unsafe {
+                libc::linkat(
+                    -1,
+                    proc_path.as_ptr(),
+                    libc::AT_FDCWD,
+                    path.as_ptr(),
+                    libc::AT_SYMLINK_FOLLOW,
+                )
+            })
+        };
+
+        drop(file); // no longer required
+
+        match res {
+            Ok(_rc) => Ok(mmap),
+            // if someone else was faster, open the existing file:
+            Err(Errno::EEXIST) => {
+                // if opening fails again now, we'll just error...
+                match nix::fcntl::open(path, oflag, Mode::empty()) {
+                    Ok(fd) => {
+                        let mut file = unsafe { File::from_raw_fd(fd) };
+                        let mmap = mmap_file(&mut file, false)?;
+                        Ok(mmap)
+                    }
+                    Err(err) => bail!("open {:?} failed - {}", path, err),
+                }
+            }
+            Err(err) => Err(err.into()),
+        }
+    }
+
+    pub fn data(&self) -> &T {
+        &self.mmap[0]
+    }
+
+    pub fn data_mut(&mut self) -> &mut T {
+        &mut self.mmap[0]
+    }
+
+    /// Flush all in-memory contents to the backing file.
+    pub fn msync(&self, flags: MsFlags) -> Result<(), Error> {
+        self.mmap.msync(flags).map_err(Into::into)
+    }
+}
